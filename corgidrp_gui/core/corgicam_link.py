@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 #: where corgicam lives once it is published; the install dialog links here when no local checkout is found
-CORGICAM_REPO_URL = "https://github.com/maxwellmb/corgicam"
+CORGICAM_REPO_URL = "https://github.com/roman-corgi/corgicam"
 
 INSTALL_STEPS = (
     "conda activate corgidrp          # the environment corgidrp GUI runs in",
