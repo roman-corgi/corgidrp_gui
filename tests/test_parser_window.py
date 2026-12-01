@@ -40,6 +40,7 @@ def test_core_analyze_with_override(mock_l1_files, tiny_template, tmp_path):
 
 
 def test_parser_window_end_to_end(app, mock_l1_files, tiny_template, tmp_path):
+    from qtpy import QtGui
     from corgidrp_gui.ui.parser_window import ParserWindow
     from corgidrp_gui.core.queue_items import QueueRequest
     out = tmp_path / "reduced"
@@ -57,6 +58,17 @@ def test_parser_window_end_to_end(app, mock_l1_files, tiny_template, tmp_path):
     assert "DATALVL = L1" in win.why.toPlainText()
     # files of the selected group are highlighted
     assert len(win.file_view.selectionModel().selectedRows()) == 2
+    # corgicam items: hidden without a viewer, shown with one; whole groups or the selected files
+    corgicam_acts = [a for a in win.findChildren(QtGui.QAction) if "corgicam" in a.text()]
+    assert len(corgicam_acts) == 2 and not any(a.isVisible() for a in corgicam_acts)
+    viewed = []
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: True)
+    assert all(a.isVisible() for a in corgicam_acts)
+    win.group_view.selectRow(0)
+    assert win.view_selected_groups() and sorted(viewed[-1]) == sorted(mock_l1_files)
+    assert win.view_selected_files() and len(viewed[-1]) == 2
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: False)       # corgicam uninstalled
+    assert not any(a.isVisible() for a in corgicam_acts)
 
     # manual override to a calibration-free template -> runnable
     win.group_view.selectRow(0)
@@ -162,7 +174,7 @@ def test_parser_window_split_controls(app, mock_l1_files, tiny_template, tmp_pat
     win.close()
 
 
-def test_files_in_folders_and_add_folders(app, mock_l1_files, tmp_path):
+def test_files_in_folders_and_add_folders(app, mock_l1_files, tmp_path, monkeypatch):
     from corgidrp_gui.core.parser import files_in_folders
     from corgidrp_gui.ui.parser_window import ParserWindow
     a, b = tmp_path / "night_a", tmp_path / "night_b"
@@ -181,6 +193,17 @@ def test_files_in_folders_and_add_folders(app, mock_l1_files, tmp_path):
     win.add_folders([str(a), str(b)], recursive=True)
     assert win.jobs.wait_idle(120000)
     assert win.file_model.rowCount() == 2 and win._last_dir == str(a)
+    # double-click: corgicam (view_handler) when it takes the file, the desktop's handler otherwise
+    from qtpy import QtGui
+    opened, viewed = [], []
+    monkeypatch.setattr(QtGui.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    first = win.file_proxy.index(0, 0)
+    win.view_handler = lambda paths: viewed.append(paths) or True
+    win.file_view.doubleClicked.emit(first)
+    assert len(viewed) == 1 and viewed[0][0] in (str(pa), str(pb)) and opened == []
+    win.view_handler = lambda paths: False                             # corgicam not installed
+    win.file_view.doubleClicked.emit(first)
+    assert opened == viewed[0]
     win.clear_files()
     win.close()
 
@@ -303,6 +326,18 @@ def test_dataset_window(app, mock_l1_files, tmp_path):
     top = win.tree.topLevelItem(0)
     assert top.text(1) == "2" and "DATALVL = L1" in top.text(2)
     assert win.selected_node() is win.root and win.file_model.rowCount() == 2
+    # double-click on a file: handed to the viewer (corgicam) only through view_handler
+    first = win.file_proxy.index(0, 0)
+    assert not win._file_double_clicked(first)                      # no viewer: nothing happens
+    assert win.view_btn.isHidden()
+    viewed = []
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: True)
+    assert not win.view_btn.isHidden() and win.view_btn.isEnabled()
+    win.file_view.doubleClicked.emit(first)
+    assert viewed == [[win.file_model.records[win.file_proxy.mapToSource(first).row()].path]]
+    win.view_btn.click()
+    assert sorted(viewed[-1]) == sorted(mock_l1_files)               # the whole selected group
+    win.set_viewer(None)
     assert win.kw_table.rowCount() == len(ds.KEYWORDS)
     assert "2 files" in win.totals_label.text()
     # presets and custom grouping

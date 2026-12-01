@@ -299,3 +299,19 @@ def test_launcher_corgicam_tile(app, monkeypatch):
     box.close()
     win.hide()
     win.deleteLater()
+
+
+def test_view_in_corgicam_only_when_installed(app, monkeypatch):
+    """File double-clicks go to corgicam when it is installed; otherwise nothing starts and no dialog opens."""
+    from qtpy import QtCore, QtWidgets
+    from corgidrp_gui.core import corgicam_link as cl
+    from corgidrp_gui.ui.launcher import LauncherWindow
+    win = LauncherWindow()
+    started = []
+    monkeypatch.setattr(QtCore.QProcess, "startDetached", lambda prog, args: started.append([prog, *args]) or True)
+    assert win.view_in_corgicam(["/data/a.fits"]) and started[-1][-1] == "/data/a.fits"
+    monkeypatch.setattr(cl, "find_corgicam", lambda python=None: cl.CorgicamInfo(False))
+    win.refresh_corgicam()
+    assert not win.view_in_corgicam(["/data/b.fits"])
+    app.processEvents()
+    assert len(started) == 1 and win.findChild(QtWidgets.QMessageBox, "corgicamInstall") is None

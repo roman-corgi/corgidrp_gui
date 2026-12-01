@@ -22,6 +22,11 @@ The FITS viewer `corgicam` (sibling repository `../corgicam`) is never imported 
 finds it with `importlib.util.find_spec`, reads its version from the dist metadata and starts it as a
 separate process (`LauncherWindow.open_corgicam`, `QProcess.startDetached`, `--theme` carries the GUI's theme
 over). The tile gets the widget property `missing=true` (dashed, muted in QSS) when it is not installed.
+Every tool window can open files in corgicam through `ThemedWindow.view_files(paths)` (False when it is not
+installed, so the window keeps its own fallback). `ToolWindows._show` calls `win.set_viewer(...)` with
+`LauncherWindow.view_in_corgicam` / `corgicam_installed`. Register corgicam-only buttons and actions with
+`self.view_item(widget_or_action)` so they show only while corgicam is installed. Long path lists go through
+`corgicam_link.paths_or_folder` to keep the command line under the OS limit.
 
 ## Themes
 A theme is a whole style system (palette, type, shape, outline density, surface, density) in a

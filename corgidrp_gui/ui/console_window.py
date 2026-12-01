@@ -145,6 +145,7 @@ class ConsoleWindow(ThemedWindow):
         self._act(v, "Recipe JSON", self.view_recipe)
         self._act(v, "Job log and traceback", self.show_details)
         self._act(v, "Open output folder", self.open_output_folder)
+        self.view_item(self._act(v, "Open outputs in corgicam", self.view_outputs, "Ctrl+D"))
         self._act(v, "Copy runner command", self.copy_command)
         self.add_theme_menu()
         self.add_help_menu()
@@ -248,6 +249,10 @@ class ConsoleWindow(ThemedWindow):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(lambda _=False, s=slot: s())
             crow.addWidget(b)
+        self.view_btn = QtWidgets.QPushButton("Open outputs in corgicam")
+        self.view_btn.setToolTip("Open the files this recipe wrote in the corgicam viewer")
+        self.view_btn.clicked.connect(self.view_outputs)
+        crow.addWidget(self.view_item(self.view_btn))
         crow.addStretch(1)
         cpanel.layout().addLayout(crow)
         cpanel.layout().addStretch(1)
@@ -547,6 +552,24 @@ class ConsoleWindow(ThemedWindow):
         if job and self.backend.isdir(job.outputdir):
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(job.outputdir))
 
+    def output_paths(self, job: RecipeJob | None = None) -> list[str]:
+        """The files ``job`` wrote that still exist (relative paths are taken from its output folder)."""
+        job = job or self._target_job()
+        if job is None:
+            return []
+        paths = [p if os.path.isabs(p) else os.path.join(job.outputdir, p) for p in job.outputs]
+        return [p for p in paths if self.backend.exists(p)]
+
+    def view_outputs(self) -> bool:
+        """Open the selected job's output files in corgicam (its output folder when the list is very long)."""
+        from ..core import corgicam_link
+        job = self._target_job()
+        paths = self.output_paths(job)
+        if not paths:
+            self.statusBar().showMessage("This recipe has not written any files yet", 5000)
+            return False
+        return self.view_files(corgicam_link.paths_or_folder(paths, job.outputdir))
+
     def copy_command(self):
         job = self._target_job()
         if job:
@@ -597,6 +620,7 @@ class ConsoleWindow(ThemedWindow):
             return
         self._shown_job = job
         self._refresh_current()
+        self._update_buttons()
         if self.follow_cb.isChecked():
             self._reload_log()
 
@@ -670,6 +694,8 @@ class ConsoleWindow(ThemedWindow):
         self.down_btn.setEnabled(any(j.status == "waiting" for j in sel))
         self.builder_btn.setEnabled(bool(sel) or self._shown_job is not None)
         self.clear_btn.setEnabled(any(not j.active for j in self.queue.jobs))
+        job = self._target_job()
+        self.view_btn.setEnabled(bool(job and job.outputs))
 
     def _update_all(self):
         c = self.queue.counts()

@@ -100,6 +100,19 @@ def find_corgicam(python: str | None = None) -> CorgicamInfo:
     return CorgicamInfo(True, _version_of(pkg_dir), pkg_dir, launch_command(python), readme, guide)
 
 
+#: most bytes of file paths handed to corgicam on its command line (macOS allows about 1 MB in all)
+MAX_ARG_BYTES = 200_000
+
+
+def paths_or_folder(paths, folder: str = "", limit: int = MAX_ARG_BYTES) -> list[str]:
+    """What to put on corgicam's command line for ``paths``: the files themselves, or ``folder`` (which
+    corgicam expands to its FITS files) when the list would be too long for a command line."""
+    paths = [str(p) for p in paths]
+    if folder and sum(len(p) + 1 for p in paths) > limit:
+        return [folder]
+    return paths
+
+
 def viewer_args(theme: str | None = None, paths=()) -> list[str]:
     """Arguments after the launch command: corgicam shares the GUI's theme keys, so the current one carries over."""
     args: list[str] = []

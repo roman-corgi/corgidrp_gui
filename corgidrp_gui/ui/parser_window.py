@@ -75,6 +75,9 @@ class ParserWindow(ThemedWindow):
         self._act(e, "Clear all files", self.clear_files)
         e.addSeparator()
         self._act(e, "Re-parse", self.reparse, "F5")
+        e.addSeparator()
+        self.view_item(self._act(e, "Open selected files in corgicam", self.view_selected_files, "Ctrl+D"))
+        self.view_item(self._act(e, "Open selected groups in corgicam", self.view_selected_groups, "Ctrl+Shift+D"))
         self.add_theme_menu()
         self.add_help_menu()
 
@@ -145,6 +148,8 @@ class ParserWindow(ThemedWindow):
         self.group_view.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.group_view.selectionModel().selectionChanged.connect(self._on_group_selected)
         self.group_view.doubleClicked.connect(lambda _i: self.preview_selected())
+        self.group_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.group_view.customContextMenuRequested.connect(self._group_menu)
         groups_panel.layout().addWidget(self.group_view, 2)
         groups_panel.layout().addWidget(SectionLabel("Why this recipe"))
         self.why = QtWidgets.QPlainTextEdit()
@@ -573,6 +578,27 @@ class ParserWindow(ThemedWindow):
         self._on_group_selected()
 
     # --------------------------------------------------------------- actions
+    def view_selected_files(self) -> bool:
+        """Open the selected input files in corgicam."""
+        recs = self.file_model.records
+        return self.view_files([recs[r].path for r in self._selected_file_rows() if r < len(recs)])
+
+    def view_selected_groups(self) -> bool:
+        """Open every file of the selected groups in corgicam."""
+        return self.view_files([p for a in self.selected_analyses() for p in a.group.paths])
+
+    def _group_menu(self, pos):
+        if not self.selected_analyses():
+            return
+        menu = QtWidgets.QMenu(self)
+        if self.can_view():
+            menu.addAction("Open the group's files in corgicam", self.view_selected_groups)
+            menu.addSeparator()
+        menu.addAction("Preview recipe JSON", self.preview_selected).setEnabled(self.preview_btn.isEnabled())
+        menu.addAction("Open in Recipe Builder", self.open_selected_in_builder).setEnabled(self.builder_btn.isEnabled())
+        menu.addAction("Details…", self.show_details)
+        menu.exec(self.group_view.viewport().mapToGlobal(pos))
+
     def preview_selected(self):
         chains = [c for a in self.selected_analyses() if a.chains for c in a.chains]
         if chains:
@@ -703,9 +729,14 @@ class ParserWindow(ThemedWindow):
             self.cpgs_edit.setText(p)
 
     def _open_file_externally(self, index):
+        """Double-click on a file: corgicam when it is installed, else the desktop's FITS handler."""
         path = self.file_proxy.data(index, Qt.ItemDataRole.ToolTipRole)
-        if path and self.backend.exists(path.splitlines()[0]):
-            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path.splitlines()[0]))
+        path = path.splitlines()[0] if path else ""
+        if not path or not self.backend.exists(path):
+            return
+        if self.view_files([path]):
+            return
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path))
 
     # --------------------------------------------------------------- theming
     def theme_changed(self, theme):

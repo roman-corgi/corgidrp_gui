@@ -35,3 +35,10 @@ def test_missing_corgicam_points_at_instructions(monkeypatch):
     assert not info.installed and info.command == [] and info.install_link == cl.CORGICAM_REPO_URL
     assert cl.viewer_args("neon", ["a.fits", "b"]) == ["--theme", "neon", "a.fits", "b"]
     assert cl.viewer_args(None) == []
+
+
+def test_paths_or_folder_keeps_the_command_line_short():
+    files = [f"/data/run/file_{i:04d}.fits" for i in range(10)]
+    assert cl.paths_or_folder(files, "/data/run") == files
+    assert cl.paths_or_folder(files, "/data/run", limit=100) == ["/data/run"]       # too long: the folder
+    assert cl.paths_or_folder(files, "", limit=100) == files                         # no folder to fall back on

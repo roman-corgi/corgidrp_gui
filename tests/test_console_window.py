@@ -45,6 +45,15 @@ def test_console_runs_chain_and_reports_failure(app, mock_l1_files, tmp_path, mo
     assert jobs[1].recipe.inputs == jobs[0].outputs            # chained through --inputs-from
     assert all(o.endswith("s2.fits") and os.path.exists(o) for o in jobs[1].outputs)
     assert [s[1] for s in jobs[0].step_states()] == ["done", "done"]
+    # the files a recipe wrote open in corgicam (button only while corgicam is installed)
+    assert win.view_btn.isHidden()
+    viewed = []
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: True)
+    win.table.selectRow(0)
+    assert not win.view_btn.isHidden() and win.view_btn.isEnabled()
+    win.view_btn.click()
+    assert viewed == [jobs[0].outputs]
+    win.set_viewer(None)
     assert jobs[0].progress_text() == "2/2" and len(finished) == 2
     assert any("Walker step 1/2" in l for l in jobs[0].log)
     # table and log reflect it

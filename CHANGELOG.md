@@ -5,6 +5,16 @@
 - Launcher: a **corgicam** tile starts the FITS viewer (a separate package) in its own process with the current
   theme; `--tool corgicam`. When it is not installed the tile is hatched and opens the install instructions
   with a link to corgicam's README (`core/corgicam_link.py` finds it without importing it).
+- corgicam from every tool window, shown only when corgicam is installed (otherwise nothing changes):
+  - Recipe Parser and Dataset Summary: double-click a file to open it. Without corgicam the Parser opens the
+    file with the desktop's FITS handler as before. The Parser's Edit menu opens the selected files (Ctrl+D)
+    or groups (Ctrl+Shift+D), as does a right-click on a group. The Dataset Summary has an *Open in corgicam*
+    button and a right-click menu for the selected group.
+  - CalDB Manager: double-click an entry to open it (the FITS header without corgicam; it stays under
+    Entry ▸ Show FITS header, Ctrl+I). An *Open in corgicam* button and menu item (Ctrl+D) open the selected
+    entries, and a double-click on a "Which file would be used?" result opens the chosen calibration.
+  - Status Console: *Open outputs in corgicam* (View menu, Ctrl+D) opens the files the selected recipe
+    wrote. When the list would be too long for a command line, it opens the output folder instead.
 
 - CorGI logo in the Launcher's title band, and as the window and dock icon; the Roman
   Coronagraph logo in the band's upper right.

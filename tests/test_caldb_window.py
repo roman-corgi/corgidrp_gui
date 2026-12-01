@@ -76,6 +76,30 @@ def test_caldb_window(app, tmp_path, flat_files, mock_l1_files, monkeypatch):
     win.type_combo.setCurrentText("FlatField")
     assert win.proxy.rowCount() == 2
     assert win.select_path(flats[0]) and win.selected_paths() == [flats[0]]
+    # double-click: the FITS header without corgicam, corgicam when it is installed
+    from corgidrp_gui.ui import caldb_window as cw
+    headers, viewed = [], []
+    monkeypatch.setattr(cw, "text_dialog", lambda parent, title, text: headers.append(title))
+    assert win.view_btn.isHidden()
+    win.table.doubleClicked.emit(win.table.currentIndex())
+    assert headers == [os.path.basename(flats[0])] and viewed == []
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: True)
+    assert not win.view_btn.isHidden()
+    win.table.doubleClicked.emit(win.table.currentIndex())
+    assert viewed == [[flats[0]]] and len(headers) == 1
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: False)     # not installed any more
+    assert win.view_btn.isHidden()
+    win.set_viewer(lambda paths: False, lambda: False)
+    win.table.doubleClicked.emit(win.table.currentIndex())
+    assert len(headers) == 2
+    # a which-file result opens the chosen calibration
+    win.set_viewer(lambda paths: viewed.append(paths) or True, lambda: True)
+    win.which_table.setRowCount(1)
+    item = QtWidgets.QTableWidgetItem(os.path.basename(flats[1]))
+    item.setData(cw.PathRole, flats[1])
+    win.which_table.setItem(0, 1, item)
+    assert win._which_double_clicked(0) and viewed[-1] == [flats[1]]
+    win.set_viewer(None)
     # which-calib run in the worker thread
     win.frame_edit.setText(mock_l1_files[0])
     win.which_type.setCurrentText("KGain")

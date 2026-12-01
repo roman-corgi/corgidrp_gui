@@ -553,6 +553,16 @@ class LauncherWindow(ThemedWindow):
         self.statusBar().showMessage("corgicam started" if ok else f"corgicam could not be started: {' '.join(cmd)}", 6000)
         return bool(ok)
 
+    def corgicam_installed(self) -> bool:
+        """Whether corgicam was found (at start-up, or by the last refresh)."""
+        return bool(self.corgicam.installed)
+
+    def view_in_corgicam(self, paths) -> bool:
+        """Open ``paths`` in corgicam when it is installed; otherwise do nothing (no install dialog) and
+        return False, so the caller keeps its own double-click behaviour."""
+        info = self.corgicam if self.corgicam.installed else self.refresh_corgicam()
+        return bool(info.installed) and self.open_corgicam(paths)
+
     def _corgicam_install_dialog(self, info) -> QtWidgets.QMessageBox:
         from ..core import corgicam_link
         box = QtWidgets.QMessageBox(self)

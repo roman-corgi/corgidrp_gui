@@ -7,6 +7,7 @@ with an About box, the optional rainbow rule under the menu bar, and re-decorati
 
 from __future__ import annotations
 
+import os
 import platform
 import sys
 
@@ -56,6 +57,11 @@ class ThemedWindow(QtWidgets.QMainWindow):
         self._manager = theming.theme_manager()
         self._manager.changed.connect(self._on_theme_changed)
         self._update_rainbow(theming.current_theme())
+        #: set by the app: callable(list[str]) -> bool opening files in corgicam (False when it is not
+        #: installed), and callable() -> bool saying whether it is installed
+        self.view_handler = None
+        self.view_available = None
+        self._view_items: list = []
 
     # QMainWindow.menuBar() would replace our header widget; hand out ours instead.
     def menuBar(self):  # noqa: N802 - Qt naming
@@ -123,8 +129,44 @@ class ThemedWindow(QtWidgets.QMainWindow):
     def theme_changed(self, theme) -> None:
         """Hook for subclasses."""
 
+    # ------------------------------------------------------------- corgicam
+    def can_view(self) -> bool:
+        """True when files can be opened in corgicam (the app set a viewer and corgicam is installed)."""
+        if self.view_handler is None:
+            return False
+        return self.view_available is None or bool(self.view_available())
+
+    def view_files(self, paths) -> bool:
+        """Open ``paths`` in corgicam; False (and nothing happens) when it is not installed."""
+        paths = [p for p in paths if p]
+        if not paths or self.view_handler is None:
+            return False
+        ok = bool(self.view_handler(paths))
+        if ok:
+            what = os.path.basename(paths[0].rstrip("/")) if len(paths) == 1 else f"{len(paths)} files"
+            self.statusBar().showMessage(f"Opening {what} in corgicam", 5000)
+        return ok
+
+    def view_item(self, item):
+        """Register a button or action that only shows while corgicam is installed."""
+        self._view_items.append(item)
+        item.setVisible(self.can_view())
+        return item
+
+    def set_viewer(self, handler, available=None) -> None:
+        """Hand this window the corgicam opener (the app does this) and show or hide its corgicam items."""
+        self.view_handler = handler
+        self.view_available = available
+        self.refresh_view_items()
+
+    def refresh_view_items(self) -> None:
+        ok = self.can_view()
+        for item in self._view_items:
+            item.setVisible(ok)
+
     def showEvent(self, event):
         super().showEvent(event)
+        self.refresh_view_items()
         if not getattr(self, "_decorated_once", False):
             self._decorated_once = True
             self.redecorate()

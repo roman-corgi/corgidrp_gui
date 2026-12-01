@@ -51,6 +51,8 @@ class ToolWindows:
         win = self.windows.get(key)
         if win is None:
             win = factory()
+            # every tool window can open files in corgicam (its corgicam items show only when it is installed)
+            win.set_viewer(self.launcher.view_in_corgicam, self.launcher.corgicam_installed)
             self.windows[key] = win
         win.show()
         win.raise_()

@@ -176,6 +176,8 @@ class DatasetWindow(ThemedWindow):
             hh.setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.Interactive)
             hh.resizeSection(c, w)
         self.tree.itemSelectionChanged.connect(self._on_node_selected)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
         tree_panel.layout().addWidget(self.tree, 1)
         brow = QtWidgets.QHBoxLayout()
         self.parser_btn = QtWidgets.QPushButton("Send group to Recipe Parser")
@@ -189,9 +191,13 @@ class DatasetWindow(ThemedWindow):
         self.save_btn.clicked.connect(self.save_file_list)
         self.paths_btn = QtWidgets.QPushButton("Copy paths")
         self.paths_btn.clicked.connect(self.copy_paths)
+        self.view_btn = QtWidgets.QPushButton("Open in corgicam")
+        self.view_btn.setToolTip("Open the selected group's files in the corgicam viewer")
+        self.view_btn.clicked.connect(self.view_selected_group)
         for b in (self.copy_btn, self.save_btn, self.paths_btn):
             brow.addWidget(b)
         brow.addStretch(1)
+        brow.addWidget(self.view_item(self.view_btn))
         brow.addWidget(self.parser_btn)
         tree_panel.layout().addLayout(brow)
         self.tree_label = SectionLabel("Groups")
@@ -242,6 +248,7 @@ class DatasetWindow(ThemedWindow):
         self.file_view.setWordWrap(False)
         self.file_view.horizontalHeader().setResizeContentsPrecision(60)   # size columns from a sample of rows
         self.file_view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        self.file_view.doubleClicked.connect(self._file_double_clicked)
         files_panel.layout().addWidget(self.file_view, 1)
         self.files_label = SectionLabel("Files")
         files_section = self._labelled(self.files_label, files_panel)
@@ -579,6 +586,27 @@ class DatasetWindow(ThemedWindow):
         menu.exec(self.kw_table.viewport().mapToGlobal(pos))
 
     # --------------------------------------------------------------- actions
+    def _file_double_clicked(self, index) -> bool:
+        """Open the double-clicked file in corgicam (only when corgicam is installed)."""
+        row = self.file_proxy.mapToSource(index).row()
+        if not 0 <= row < len(self.file_model.records):
+            return False
+        return self.view_files([self.file_model.records[row].path])
+
+    def view_selected_group(self) -> bool:
+        """Open every file of the selected group in corgicam."""
+        return self.view_files(self.selected_paths())
+
+    def _tree_menu(self, pos):
+        if self.tree.itemAt(pos) is None or self.selected_node() is None:
+            return
+        menu = QtWidgets.QMenu(self)
+        if self.can_view():
+            menu.addAction("Open the group's files in corgicam", self.view_selected_group)
+        menu.addAction("Send group to Recipe Parser", self.send_selected_to_parser).setEnabled(self.parser_btn.isEnabled())
+        menu.addAction("Copy paths", self.copy_paths)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
     def selected_paths(self) -> list[str]:
         node = self.selected_node()
         return [r.path for r in node.records] if node is not None else []
@@ -642,6 +670,7 @@ class DatasetWindow(ThemedWindow):
         self.copy_btn.setEnabled(have)
         self.save_btn.setEnabled(sel)
         self.paths_btn.setEnabled(sel)
+        self.view_btn.setEnabled(sel)
 
     def theme_changed(self, theme):
         self.rebuild()

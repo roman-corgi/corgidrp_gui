@@ -115,7 +115,8 @@ class CalDBWindow(ThemedWindow):
         self._act(m, "Open CalDB CSV", lambda: self._open_path(self.path()))
         self._act(m, "Close", self.close, "Ctrl+W")
         e = self.add_menu("&Entry")
-        self._act(e, "Show FITS header", self.show_header)
+        self.view_item(self._act(e, "Open in corgicam", self.view_selected, "Ctrl+D"))
+        self._act(e, "Show FITS header", self.show_header, "Ctrl+I")
         self._act(e, "Open containing folder", self.open_folder)
         self._act(e, "Copy path", self.copy_path)
         self.add_theme_menu()
@@ -178,7 +179,7 @@ class CalDBWindow(ThemedWindow):
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.doubleClicked.connect(lambda _i: self.show_header())
+        self.table.doubleClicked.connect(lambda _i: self._entry_double_clicked())
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._update_buttons())
         tpanel.layout().addWidget(self.table, 1)
         brow = QtWidgets.QHBoxLayout()
@@ -189,6 +190,9 @@ class CalDBWindow(ThemedWindow):
         self.add_btn.clicked.connect(self.add_files_dialog)
         self.remove_btn = QtWidgets.QPushButton("Remove selected")
         self.remove_btn.clicked.connect(self.remove_selected)
+        self.view_btn = QtWidgets.QPushButton("Open in corgicam")
+        self.view_btn.setToolTip("Open the selected calibration files in the corgicam viewer (or double-click one)")
+        self.view_btn.clicked.connect(self.view_selected)
         self.header_btn = QtWidgets.QPushButton("FITS header")
         self.header_btn.clicked.connect(self.show_header)
         self.folder_btn = QtWidgets.QPushButton("Open folder")
@@ -197,8 +201,9 @@ class CalDBWindow(ThemedWindow):
         self.copy_btn.clicked.connect(self.copy_path)
         self.reload_btn = QtWidgets.QPushButton("Reload")
         self.reload_btn.clicked.connect(self.reload)
-        for b in (self.scan_btn, self.add_btn, self.remove_btn, self.header_btn, self.folder_btn, self.copy_btn):
+        for b in (self.scan_btn, self.add_btn, self.remove_btn, self.view_btn, self.header_btn, self.folder_btn, self.copy_btn):
             brow.addWidget(b)
+        self.view_item(self.view_btn)
         brow.addStretch(1)
         self.progress = QtWidgets.QProgressBar()
         self.progress.setMaximumWidth(220)
@@ -238,6 +243,7 @@ class CalDBWindow(ThemedWindow):
         self.which_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.which_table.verticalHeader().setVisible(False)
         self.which_table.itemSelectionChanged.connect(self._which_selected)
+        self.which_table.cellDoubleClicked.connect(self._which_double_clicked)
         wpanel.layout().addWidget(self.which_table, 1)
         wsection = self._section(SectionLabel("Which file would be chosen?"), wpanel)
 
@@ -334,6 +340,7 @@ class CalDBWindow(ThemedWindow):
         sel = self.selected_paths()
         for b in (self.remove_btn, self.header_btn, self.folder_btn, self.copy_btn):
             b.setEnabled(bool(sel) and not self.jobs.busy)
+        self.view_btn.setEnabled(bool(sel))
 
     def _on_progress(self, i, n, label):
         self.progress.setMaximum(max(n, 1))
@@ -401,6 +408,16 @@ class CalDBWindow(ThemedWindow):
     def _fail(self, tb: str):
         self._busy(False)
         text_dialog(self, "CalDB error", tb)
+
+    def _entry_double_clicked(self):
+        """Double-click on an entry: open it in corgicam when installed, else show its FITS header."""
+        if not self.view_selected(first_only=True):
+            self.show_header()
+
+    def view_selected(self, first_only: bool = False) -> bool:
+        """Open the selected entries' files (those that exist) in corgicam."""
+        paths = [p for p in self.selected_paths() if p and self.backend.exists(p)]
+        return self.view_files(paths[:1] if first_only else paths)
 
     def show_header(self):
         paths = self.selected_paths()
@@ -477,6 +494,12 @@ class CalDBWindow(ThemedWindow):
             if p:
                 self.type_combo.setCurrentText("All types")
                 self.select_path(p)
+
+    def _which_double_clicked(self, row: int, _col: int = 0) -> bool:
+        """Double-click on a which-file result: open the chosen calibration in corgicam (when installed)."""
+        item = self.which_table.item(row, 1)
+        p = item.data(PathRole) if item is not None else None
+        return bool(p) and self.backend.exists(p) and self.view_files([p])
 
     def closeEvent(self, event):
         self.settings.setValue("caldb/geometry", self.saveGeometry())
