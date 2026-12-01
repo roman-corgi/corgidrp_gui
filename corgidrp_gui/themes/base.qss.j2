@@ -452,6 +452,17 @@ QPushButton[tile="true"] QLabel[role="tile_subtitle"] {
     font-size: {{ ty.size - 1 }}px;
     color: {{ p.muted }};
 }
+QPushButton[tile="true"][missing="true"] {
+    border: {{ hair }}px dashed {{ p.muted }};
+    background: transparent;
+}
+QPushButton[tile="true"][missing="true"] QLabel[role="tile_title"] {
+    color: {{ p.muted }};
+}
+QPushButton[tile="true"][missing="true"] QLabel[role="tile_subtitle"] {
+    color: {{ p.muted | mix(p.text, 0.3) }};
+    font-style: italic;
+}
 QPushButton[role="primary"] QLabel[role="tile_title"] {
     color: {{ p.action if s.button == "outline" else d.action_text }};
 }

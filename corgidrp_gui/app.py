@@ -120,7 +120,7 @@ def parse_args(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(prog="corgidrp-gui", description="Desktop GUI wrapper around corgidrp.")
     ap.add_argument("--version", action="version", version=f"corgidrp_gui {__version__}")
     ap.add_argument("--theme", metavar="NAME", help="start with this theme for this session only (roman, console, neon, homepage, or a .toml path)")
-    ap.add_argument("--tool", choices=["parser", "builder", "console", "caldb", "dataset"], action="append",
+    ap.add_argument("--tool", choices=["parser", "builder", "console", "caldb", "dataset", "corgicam"], action="append",
                     help="open this tool at startup as well as the launcher (repeatable)")
     ap.add_argument("--recipe", metavar="JSON", action="append", help="open this recipe file in the Builder")
     ap.add_argument("--files", metavar="FITS", nargs="+", help="load these FITS files into the Parser")
@@ -140,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     win.show()
     for key in args.tool or []:
         {"parser": tools.open_parser, "builder": tools.open_builder, "console": tools.open_console,
-         "caldb": tools.open_caldb, "dataset": tools.open_dataset}[key]()
+         "caldb": tools.open_caldb, "dataset": tools.open_dataset, "corgicam": win.open_corgicam}[key]()
     if args.files:
         tools.open_parser().add_files(list(args.files))
     if args.summarize:

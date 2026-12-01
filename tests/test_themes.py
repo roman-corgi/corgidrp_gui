@@ -202,7 +202,7 @@ def test_launcher_live_switch_and_signals(app):
     win.set_tool_handler("parser", lambda: requested.append("handled"))
     win.tiles["parser"].click()
     assert sorted(requested) == ["handled", "parser"]
-    assert len(TOOLS) == 5
+    assert len(TOOLS) == 6 and TOOLS[-1][0] == "corgicam"
     # the CorGI logo sits in the title band; the app uses it as its window icon
     assert win.logo is not None and not win.logo.pixmap().isNull()
     assert win.logo.height() == LOGO_SIZE
@@ -265,5 +265,37 @@ def test_launcher_step_catalog_rebuild(app, tmp_path, monkeypatch):
     win.check_catalog()
     assert _wait(app, lambda: not win._workers and win.catalog_check.isEnabled())
     assert win.catalog_value.property("chip") in (None, "warn")
+    win.hide()
+    win.deleteLater()
+
+
+def test_launcher_corgicam_tile(app, monkeypatch):
+    from qtpy import QtCore, QtWidgets
+    from corgidrp_gui.core import corgicam_link as cl
+    from corgidrp_gui.ui.launcher import CORGICAM_MISSING, LauncherWindow
+    theming.theme_manager().set_theme("roman", persist=False)
+    win = LauncherWindow()
+    win.show()
+    app.processEvents()
+    tile = win.tiles["corgicam"]
+    assert win.corgicam.installed and tile.property("missing") is False       # corgicam is in the test environment
+    assert tile.subtitle_label.text().startswith("FITS viewer")
+    started = []
+    monkeypatch.setattr(QtCore.QProcess, "startDetached", lambda prog, args: started.append([prog, *args]) or True)
+    tile.click()
+    app.processEvents()
+    assert started and started[0][:len(win.corgicam.command)] == win.corgicam.command
+    assert started[0][-2:] == ["--theme", "roman"]                              # the GUI's theme carries over
+    assert win.open_corgicam(["x.fits"]) and started[1][-1] == "x.fits"
+    # not installed: the tile is hatched and a click opens the install dialog with a link
+    monkeypatch.setattr(cl, "find_corgicam", lambda python=None: cl.CorgicamInfo(False))
+    info = win.refresh_corgicam()
+    assert not info.installed and tile.property("missing") is True and tile.subtitle_label.text() == CORGICAM_MISSING
+    assert not win.open_corgicam()
+    app.processEvents()
+    box = win.findChild(QtWidgets.QMessageBox, "corgicamInstall")
+    assert box is not None and cl.CORGICAM_REPO_URL in box.informativeText() and "pip install" in box.informativeText()
+    assert len(started) == 2
+    box.close()
     win.hide()
     win.deleteLater()

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Launcher: a **corgicam** tile starts the FITS viewer (a separate package) in its own process with the current
+  theme; `--tool corgicam`. When it is not installed the tile is hatched and opens the install instructions
+  with a link to corgicam's README (`core/corgicam_link.py` finds it without importing it).
+
 - CorGI logo in the Launcher's title band, and as the window and dock icon; the Roman
   Coronagraph logo in the band's upper right.
 - Recipe Builder: *Save & queue* fills in AUTOMATIC calibrations from the CalDB first, for each

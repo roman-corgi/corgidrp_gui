@@ -33,7 +33,7 @@ Recipes can also be run without the GUI, exactly as the console does it:
 
 ![Launcher](screenshots/roman_launcher.png)
 
-The Launcher opens the four tools and shows corgidrp's configuration: version and location,
+The Launcher opens the tools (and the corgicam viewer, see below) and shows corgidrp's configuration: version and location,
 the CalDB file and its row count, the user templates folder, the walker flags, and the state
 of the **step catalog**.
 
@@ -46,6 +46,21 @@ without importing corgidrp. **It is never rebuilt automatically.** When corgidrp
 need a rebuild before they appear in the Builder's template lists.
 
 Closing the Launcher closes the application.
+
+### corgicam viewer
+
+The last tile starts **corgicam**, the FITS viewer for corgidrp products (DS9/gpitv habits, corgidrp
+layers and cubes, DQ overlays, cuts, Gaussian fits). It is a separate package and a separate program:
+the tile runs it in a process of its own, in the theme corgidrp GUI is using, and `corgidrp-gui --tool corgicam`
+does the same at startup. When corgicam is not installed in the Python environment corgidrp GUI runs in,
+the tile is hatched and says so; clicking it opens the install instructions instead, which are:
+
+    conda activate corgidrp              # the environment corgidrp GUI runs in
+    pip install -e /path/to/corgicam     # the corgicam checkout
+    corgicam --help                      # then restart corgidrp GUI
+
+The dialog links to corgicam's README (a checkout beside this one when there is one, else the repository
+URL in `core/corgicam_link.py`). corgidrp GUI never imports corgicam, so the two can be upgraded separately.
 
 ## Recipe Parser
 

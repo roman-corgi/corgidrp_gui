@@ -6,6 +6,10 @@ import csv
 import os
 from pathlib import Path
 
+
+def pathlib_uri(path: str) -> str:
+    return Path(path).as_uri()
+
 from qtpy import QtCore, QtGui, QtWidgets
 
 from .. import theming
@@ -28,7 +32,10 @@ TOOLS = [
     ("console", "Status Console", "queue, progress, logs", 4),
     ("caldb", "Calibration DB", "browse, rescan, test matches", 5),
     ("dataset", "Dataset Summary", "what is in a pile of files", 7),
+    ("corgicam", "corgicam", "FITS viewer for corgidrp products", 8),
 ]
+#: the tile's subtitle while corgicam is not installed
+CORGICAM_MISSING = "not installed · click for install instructions"
 
 
 def _backend():
@@ -140,6 +147,8 @@ class LauncherWindow(ThemedWindow):
         self._rebuild_actions: list = []
         self._build_menus()
         self._build_body()
+        self._handlers["corgicam"] = self.open_corgicam      # a separate program, started from here
+        self.refresh_corgicam()
         self.tool_requested.connect(self._default_tool_handler)
         self.resize(560, 520)
 
@@ -510,6 +519,56 @@ class LauncherWindow(ThemedWindow):
         box.setText(f"{title} is not built yet.")
         box.setInformativeText(f"It arrives in phase {phase} of the corgidrp GUI plan.")
         box.open()
+
+    # ---------------------------------------------------------------- corgicam
+    def refresh_corgicam(self):
+        """Look for the corgicam viewer in this environment (no import) and dress its tile accordingly:
+        live with the version when installed, hatched with a pointer to the install instructions when not."""
+        from ..core import corgicam_link
+        info = corgicam_link.find_corgicam(_backend().python_executable())
+        self.corgicam = info
+        tile = self.tiles["corgicam"]
+        if info.installed:
+            tile.subtitle_label.setText(f"FITS viewer · v{info.version}" if info.version else "FITS viewer")
+            tile.setToolTip(f"start corgicam ({info.location}) in a window of its own, with the current theme")
+        else:
+            tile.subtitle_label.setText(CORGICAM_MISSING)
+            tile.setToolTip("corgicam is not installed in this Python environment; click for the install instructions")
+        tile.setProperty("missing", not info.installed)
+        theming.repolish(tile)
+        for lab in (tile.title_label, tile.subtitle_label):
+            theming.repolish(lab)
+        return info
+
+    def open_corgicam(self, paths=()) -> bool:
+        """Start corgicam as a separate process on ``paths`` (with the current theme), or, when it is not
+        installed, show where the install instructions are. Returns True when the viewer was started."""
+        from ..core import corgicam_link
+        info = self.corgicam if self.corgicam.installed else self.refresh_corgicam()
+        if not info.installed:
+            self._corgicam_install_dialog(info)
+            return False
+        cmd = info.command + corgicam_link.viewer_args(theming.current_theme().key, paths)
+        ok = QtCore.QProcess.startDetached(cmd[0], cmd[1:])
+        self.statusBar().showMessage("corgicam started" if ok else f"corgicam could not be started: {' '.join(cmd)}", 6000)
+        return bool(ok)
+
+    def _corgicam_install_dialog(self, info) -> QtWidgets.QMessageBox:
+        from ..core import corgicam_link
+        box = QtWidgets.QMessageBox(self)
+        box.setObjectName("corgicamInstall")
+        box.setWindowTitle("corgicam")
+        box.setIcon(QtWidgets.QMessageBox.Icon.Information)
+        box.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        box.setText("<b>corgicam is not installed</b> in the Python environment corgidrp GUI runs in.")
+        steps = "<br>".join(f"<code>{s}</code>" for s in corgicam_link.INSTALL_STEPS)
+        where = (f'<a href="{info.install_link}">corgicam README</a> (a checkout beside this one)' if info.readme
+                 else f'<a href="{info.install_link}">{info.install_link}</a>')
+        extra = f' &middot; <a href="{pathlib_uri(info.user_guide)}">user guide</a>' if info.user_guide else ""
+        box.setInformativeText(f"It is a separate package, installed into the same environment:<br>{steps}<br><br>"
+                               f"Install instructions: {where}{extra}")
+        box.open()                       # never exec(): tests reach this
+        return box
 
     def open_gallery(self) -> None:
         from .theme_gallery import ThemeGalleryWindow

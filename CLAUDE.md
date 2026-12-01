@@ -17,6 +17,12 @@ approved mockups: https://claude.ai/artifact/7YrhdbQVzsr1ZNKWgrQf9P
 - Recipes run as `python -u -m corgidrp_gui.runner recipe.json`; `core.progress.ProgressParser`
   turns its stdout/stderr into events. Keep the runner a thin wrapper around `walker.run_recipe`.
 
+## corgicam
+The FITS viewer `corgicam` (sibling repository `../corgicam`) is never imported here: `core/corgicam_link.py`
+finds it with `importlib.util.find_spec`, reads its version from the dist metadata and starts it as a
+separate process (`LauncherWindow.open_corgicam`, `QProcess.startDetached`, `--theme` carries the GUI's theme
+over). The tile gets the widget property `missing=true` (dashed, muted in QSS) when it is not installed.
+
 ## Themes
 A theme is a whole style system (palette, type, shape, outline density, surface, density) in a
 TOML file under `corgidrp_gui/themes/`, rendered to QSS by `corgidrp_gui/theming.py`. Use widget
