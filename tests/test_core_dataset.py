@@ -90,3 +90,15 @@ def test_backend_keeps_only_recipe_names_of_long_recipe_cards(tmp_path):
     assert h.error is None and h.get("DATALVL") == "L3"
     assert h.get("RECIPE") == "l2b_to_l3"
     assert json.loads(h.get("RECIPE2"))["name"] == "tiny"
+
+
+def test_cards_without_a_value_show_as_two_quotes(tmp_path):
+    from astropy.io import fits
+    from corgidrp_gui.backend.local import _header_to_dict
+
+    h = fits.Header()
+    h["PSFREF"] = (fits.card.UNDEFINED, "no value")
+    h["EXPTIME"] = 1.5
+    d = _header_to_dict(h)
+    assert d["PSFREF"] == "" and d["EXPTIME"] == 1.5
+    assert ds.fmt_value(d["PSFREF"]) == '""'

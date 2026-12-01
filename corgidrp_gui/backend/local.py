@@ -80,5 +80,7 @@ def _header_to_dict(header) -> dict:
                 if m:
                     d[k] = m.group(1)
                     continue
-        d[k] = card.value
+        v = card.value
+        # a card with no value (astropy's Undefined) reads as an empty string
+        d[k] = "" if type(v).__name__ == "Undefined" else v
     return d

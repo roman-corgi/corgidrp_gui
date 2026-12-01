@@ -147,7 +147,7 @@ def fmt_value(v) -> str:
     if isinstance(v, float):
         return f"{v:.6g}"
     s = str(v)
-    return s if s else "(empty)"
+    return s if s else '""'
 
 
 def _sort_key(v):

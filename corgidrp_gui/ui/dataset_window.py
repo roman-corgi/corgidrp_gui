@@ -8,6 +8,7 @@ is distributed and which files are in it.
 from __future__ import annotations
 
 import os
+import re
 
 from qtpy import QtCore, QtGui, QtWidgets
 
@@ -613,7 +614,8 @@ class DatasetWindow(ThemedWindow):
         if path is None:
             node = self.selected_node()
             stem = "all_files" if node is None or node.key is None else f"{node.key}_{ds.fmt_value(node.value)}"
-            suggestion = os.path.join(self._last_dir, f"{stem}.txt".replace(" ", "_"))
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "files"
+            suggestion = os.path.join(self._last_dir, f"{stem}.txt")
             path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save file list", suggestion, "Text (*.txt);;All files (*)")
             if not path:
                 return None
