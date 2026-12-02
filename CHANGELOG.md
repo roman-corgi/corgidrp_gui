@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Dataset Summary: a search box above the keyword table (Ctrl+F, Esc clears). It finds keywords by name,
+  kind, description or value, across every header keyword of the selected group, not only the catalogue.
+  Name matches come first. "Only keywords that vary" and the varying mode still narrow it.
+- Dataset Summary: "All keywords" in the keyword list's drop-down shows every header keyword of the group,
+  corgidrp's own first, then the rest A–Z. "Only keywords that vary" works with it.
 - Launcher: a **corgicam** tile starts the FITS viewer (a separate package) in its own process with the current
   theme; `--tool corgicam`. When it is not installed the tile is hatched and opens the install instructions
   with a link to corgicam's README (`core/corgicam_link.py` finds it without importing it).

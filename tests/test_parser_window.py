@@ -315,7 +315,7 @@ def test_parser_window_incomplete_group(app, mock_l1_files, tiny_template, tmp_p
 
 
 def test_dataset_window(app, mock_l1_files, tmp_path):
-    from corgidrp_gui.ui.dataset_window import DatasetWindow, MODE_VARYING
+    from corgidrp_gui.ui.dataset_window import DatasetWindow, MODE_ALL, MODE_VARYING
     from corgidrp_gui.core import dataset as ds
     win = DatasetWindow()
     win.show()
@@ -352,6 +352,27 @@ def test_dataset_window(app, mock_l1_files, tmp_path):
     assert win.file_model.rowCount() == 1
     win.remove_grouping_key("FILENAME")
     assert "FILENAME" not in win.hierarchy()
+    # keyword search: every header keyword of the group, by name or value; clearing restores the catalogue
+    win.tree.setCurrentItem(win.tree.topLevelItem(0))
+    win.kw_search.setText("naxis")
+    win._fill_keywords()
+    shown = [win._kw_at(r) for r in range(win.kw_table.rowCount())]
+    assert shown and all("NAXIS" in k for k in shown) and "match" in win.kw_label.raw_text()
+    win.kw_search.setText("L1")
+    win._fill_keywords()
+    assert "DATALVL" in [win._kw_at(r) for r in range(win.kw_table.rowCount())]
+    win.kw_search.clear()
+    win._fill_keywords()
+    assert win.kw_table.rowCount() == len(ds.KEYWORDS)
+    # "All keywords": every header keyword, corgidrp's first; "Only keywords that vary" still narrows it
+    win.mode_combo.setCurrentText(MODE_ALL)
+    every = [win._kw_at(r) for r in range(win.kw_table.rowCount())]
+    assert len(every) > len(ds.KEYWORDS) and "NAXIS" in every and every[0] == ds.KEYWORDS[0].key
+    assert win.hide_constant_cb.isEnabled()
+    win.hide_constant_cb.setChecked(True)
+    assert 0 < win.kw_table.rowCount() < len(every)
+    win.hide_constant_cb.setChecked(False)
+    win.mode_combo.setCurrentIndex(0)
     # every-varying mode, text summary, file list, hand-off to the Parser
     win.mode_combo.setCurrentText(MODE_VARYING)
     assert not win.hide_constant_cb.isEnabled()

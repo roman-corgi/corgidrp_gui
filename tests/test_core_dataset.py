@@ -102,3 +102,18 @@ def test_cards_without_a_value_show_as_two_quotes(tmp_path):
     d = _header_to_dict(h)
     assert d["PSFREF"] == "" and d["EXPTIME"] == 1.5
     assert ds.fmt_value(d["PSFREF"]) == '""'
+
+
+def test_search_keywords_by_name_kind_description_and_value():
+    recs = [_rec(0, "V1", 0, 0), _rec(1, "V1", 0, 1)]
+    recs[0].headers.ext["EXPTIME"] = 1.0
+    recs[1].headers.ext["EMGAIN_A"] = 10.0
+    recs[1].headers.pri["TARGET"] = "HD 209458"
+    stats = ds.all_keyword_stats(recs)
+    keys = [s.key for s in stats]
+    assert "EMGAIN_A" in keys and "NAXIS1" in keys                     # every keyword, not only the catalogue
+    assert [s.key for s in ds.search_keywords(stats, "exptime")][0] == "EXPTIME"       # exact name first
+    assert "EMGAIN_A" in [s.key for s in ds.search_keywords(stats, "emgain")]
+    assert [s.key for s in ds.search_keywords(stats, "209458")] == ["TARGET"]           # by value
+    assert "SATSPOTS" in [s.key for s in ds.search_keywords(stats, "satellite spots")]  # by what a value means
+    assert ds.search_keywords(stats, "  ") == stats and ds.search_keywords(stats, "nothing-like-this") == []

@@ -413,23 +413,54 @@ def keyword_stats(records: list[FileRecord], keys: list[str] | None = None) -> l
     return [_stat(ok, k) for k in (keys or [k.key for k in KEYWORDS])]
 
 
-def varying_keywords(records: list[FileRecord]) -> list[KeywordStat]:
-    """Every header keyword whose value is not the same in all readable files, catalogue keywords
-    first, then the rest alphabetically. Structural and WCS keywords are left out."""
-    ok = [r for r in records if r.ok]
+def _header_keys(ok: list[FileRecord], skip_structural: bool = True) -> list[str]:
+    """Header keywords of ``ok``: catalogue keywords first (with PROCESSING), then the rest alphabetically."""
     keys: set[str] = set()
     for r in ok:
         keys.update(r.headers.pri)
         keys.update(r.headers.ext)
-    keys = {k for k in keys if k not in _SKIP and not _SKIP_RE.match(k)}
+    if skip_structural:
+        keys = {k for k in keys if k not in _SKIP and not _SKIP_RE.match(k)}
     known = [k.key for k in KEYWORDS if k.key in keys or k.key == PROCESSING]
-    rest = sorted(keys - set(known))
+    return known + sorted(keys - set(known))
+
+
+def varying_keywords(records: list[FileRecord]) -> list[KeywordStat]:
+    """Every header keyword whose value is not the same in all readable files, catalogue keywords
+    first, then the rest alphabetically. Structural and WCS keywords are left out."""
+    ok = [r for r in records if r.ok]
     out = []
-    for k in known + rest:
+    for k in _header_keys(ok):
         st = _stat(ok, k)
         if not st.constant:
             out.append(st)
     return out
+
+
+def all_keyword_stats(records: list[FileRecord]) -> list[KeywordStat]:
+    """Every header keyword of the readable files (structural ones too), catalogue keywords first."""
+    ok = [r for r in records if r.ok]
+    return [_stat(ok, k) for k in _header_keys(ok, skip_structural=False)]
+
+
+def search_keywords(stats: list[KeywordStat], text: str) -> list[KeywordStat]:
+    """The keywords matching ``text``: every word must appear in the keyword's name, kind, description or
+    one of its values (case-insensitive). Name matches come first (exact, then prefix, then anywhere),
+    otherwise ``stats``' order is kept."""
+    words = text.lower().split()
+    if not words:
+        return list(stats)
+    ranked = []
+    for i, st in enumerate(stats):
+        key = st.key.lower()
+        hay = " ".join([key, st.category.lower(), st.why.lower(), st.values_text(limit=40).lower(),
+                        *(fmt_value(v).lower() for v, _n in st.counts[:500])])
+        if not all(w in hay for w in words):
+            continue
+        q = " ".join(words)
+        rank = 0 if key == q else 1 if key.startswith(q) else 2 if all(w in key for w in words) else 3
+        ranked.append((rank, i, st))
+    return [st for _r, _i, st in sorted(ranked, key=lambda t: t[:2])]
 
 
 # --------------------------------------------------------------------------- #

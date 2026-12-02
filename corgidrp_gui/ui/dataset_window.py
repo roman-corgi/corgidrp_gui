@@ -27,6 +27,7 @@ NodeRole = Qt.ItemDataRole.UserRole + 20
 CUSTOM = "Custom"
 MODE_CATALOGUE = "Keywords corgidrp uses"
 MODE_VARYING = "Every keyword that varies"
+MODE_ALL = "All keywords"
 #: always shown in the file table after the grouping keywords
 _FILE_EXTRA = ["DATETIME", "EXPTIME", "EMGAIN_C", "PA_APER"]
 
@@ -207,15 +208,37 @@ class DatasetWindow(ThemedWindow):
         kw_panel = Panel(layout="v")
         krow = QtWidgets.QHBoxLayout()
         self.mode_combo = QtWidgets.QComboBox()
-        self.mode_combo.addItems([MODE_CATALOGUE, MODE_VARYING])
+        self.mode_combo.addItems([MODE_CATALOGUE, MODE_VARYING, MODE_ALL])
         self.mode_combo.setToolTip("Keywords corgidrp uses: what the walker and the steps branch and split on.\n"
-                                   "Every keyword that varies: any header keyword with more than one value here.")
+                                   "Every keyword that varies: any header keyword with more than one value here.\n"
+                                   "All keywords: every header keyword, corgidrp's first, then the rest A–Z.")
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._fill_keywords())
         krow.addWidget(self.mode_combo)
         self.hide_constant_cb = QtWidgets.QCheckBox("Only keywords that vary")
         self.hide_constant_cb.toggled.connect(lambda _on: self._fill_keywords())
         krow.addWidget(self.hide_constant_cb)
         krow.addStretch(1)
+        self.kw_search = QtWidgets.QLineEdit()
+        self.kw_search.setObjectName("keywordSearch")
+        self.kw_search.setPlaceholderText("Search keywords…")
+        self.kw_search.setClearButtonEnabled(True)
+        self.kw_search.setMinimumWidth(160)
+        self.kw_search.setToolTip("Find keywords by name, kind, description or value (Ctrl+F).\n"
+                                  "Searches every header keyword of the selected group, not only the catalogue.\n"
+                                  "Esc clears it.")
+        self._kw_search_timer = QtCore.QTimer(self)
+        self._kw_search_timer.setSingleShot(True)
+        self._kw_search_timer.setInterval(150)
+        self._kw_search_timer.timeout.connect(self._fill_keywords)
+        self.kw_search.textChanged.connect(lambda _t: self._kw_search_timer.start())
+        self.kw_search.returnPressed.connect(self._fill_keywords)
+        krow.addWidget(self.kw_search, 1)
+        find = QtGui.QShortcut(QtGui.QKeySequence.StandardKey.Find, self)
+        find.activated.connect(lambda: (self.kw_search.setFocus(), self.kw_search.selectAll()))
+        esc = QtGui.QShortcut(QtGui.QKeySequence(Qt.Key.Key_Escape), self.kw_search)
+        esc.setContext(Qt.ShortcutContext.WidgetShortcut)
+        esc.activated.connect(self.kw_search.clear)
+        self._all_stats: tuple = (None, [])        # (node, every keyword's stats) for searching
         kw_panel.layout().addLayout(krow)
         self.kw_table = QtWidgets.QTableWidget(0, 3)
         self.kw_table.setHorizontalHeaderLabels(["Keyword", "Kind", "Values (files)"])
@@ -426,6 +449,7 @@ class DatasetWindow(ThemedWindow):
             self._update_buttons()
             return
         self.root = ds.build_tree(self.records, self.hierarchy(), self.fold_cb.isChecked())
+        self._all_stats = (None, [])
         shared = {sk for sk, _v in self.root.shared}
         self.file_model.set_columns(list(dict.fromkeys([k for k in self.hierarchy() if k not in shared] + _FILE_EXTRA)))
         self.tree.blockSignals(True)
@@ -528,6 +552,7 @@ class DatasetWindow(ThemedWindow):
         self._update_buttons()
 
     def _fill_keywords(self):
+        self._kw_search_timer.stop()
         node = self.selected_node()
         self.kw_table.setRowCount(0)
         if node is None:
@@ -535,7 +560,21 @@ class DatasetWindow(ThemedWindow):
             return
         self.kw_label.setRawText(f"Keywords · {node.title}")
         self.hide_constant_cb.setEnabled(self.mode_combo.currentText() != MODE_VARYING)
-        if self.mode_combo.currentText() == MODE_VARYING:
+        query = self.kw_search.text().strip()
+        mode = self.mode_combo.currentText()
+        if query or mode == MODE_ALL:
+            # every header keyword of the group (a search looks beyond the catalogue too)
+            if self._all_stats[0] is not node:
+                self._all_stats = (node, ds.all_keyword_stats(node.records))
+            stats = self._all_stats[1]
+            if mode == MODE_VARYING or self.hide_constant_cb.isChecked():
+                stats = [s for s in stats if not s.constant]
+            if query:
+                stats = ds.search_keywords(stats, query)
+                self.kw_label.setRawText(f"Keywords · {node.title} · {len(stats)} match{'es' if len(stats) != 1 else ''}")
+            else:
+                self.kw_label.setRawText(f"Keywords · {node.title} · {len(stats)}")
+        elif mode == MODE_VARYING:
             stats = ds.varying_keywords(node.records)
         else:
             stats = ds.keyword_stats(node.records)
