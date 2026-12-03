@@ -18,7 +18,7 @@ from .. import theming
 from ..backend import default_backend
 from ..core import catalog_cache
 from ..core.queue_items import QueueRequest
-from ..core.recipes import Issue, Recipe, RecipeStep, guess_start_level, validate_recipe
+from ..core.recipes import Issue, Recipe, RecipeStep, automatic_keywords, guess_start_level, validate_recipe
 from ..core.splitting import SplitSpec, batch_recipe_name, split_paths
 from ..core.steps import MISSING, SAVE_STEP_NAME, StepCatalog
 from ..core.values import format_value
@@ -26,6 +26,7 @@ from .base import ThemedWindow
 from .builder_models import (ArgTableModel, CatalogFilter, RecipeStepsModel, RecipeStepsView,
                              StepCatalogModel, StepInfoRole, ValueDelegate, needs_popout)
 from .calib_check import ask_incomplete, prepare_for_queue
+from . import recent_dirs
 from .dialogs import InputsDialog, RecipePreviewDialog, TemplateChooserDialog, text_dialog
 from .queue_bridge import dump_recipes
 from .widgets.themed import Chip, ElidedLabel, Panel, SectionLabel
@@ -51,8 +52,8 @@ class BuilderWindow(ThemedWindow):
         self._template_origin: Recipe | None = None
         self._template_origin_name: str = ""
         self._undo: list[dict] = []
+        self._choosing_calib = False        # a calibration chooser is open
         self._dirty = False
-        self._last_dir = self.settings.value("builder/last_dir", self.backend.home(), type=str)
         self.split = SplitSpec(max_files=self.settings.value("builder/split_max_files", 0, type=int),
                                keywords=SplitSpec.parse_keywords(self.settings.value("builder/split_keywords", "", type=str)))
         self._headers_cache: dict = {}
@@ -434,9 +435,9 @@ class BuilderWindow(ThemedWindow):
         self.activateWindow()
 
     def open_recipe_dialog(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open recipe", self._last_dir, "Recipe JSON (*.json)")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open recipe", recent_dirs.get("recipes"), "Recipe JSON (*.json)")
         if path:
-            self._last_dir = os.path.dirname(path)
+            recent_dirs.remember("recipes", path)
             try:
                 r = Recipe.load(path)
             except (OSError, ValueError) as exc:
@@ -453,7 +454,7 @@ class BuilderWindow(ThemedWindow):
             self.steps_view.setCurrentIndex(self.steps_model.index(0))
 
     def save_recipe_dialog(self):
-        start = os.path.join(self.recipe.outputdir or self._last_dir, f"{self.recipe.name}.json")
+        start = os.path.join(recent_dirs.get("recipes", self.recipe.outputdir), f"{self.recipe.name}.json")
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save recipe", start, "Recipe JSON (*.json)")
         if path:
             self.save_recipe(path)
@@ -472,7 +473,7 @@ class BuilderWindow(ThemedWindow):
                 p = f"{stem}{suffix}{ext or '.json'}"
                 r.save(p)
                 written.append(p)
-        self._last_dir = os.path.dirname(path)
+        recent_dirs.remember("recipes", path)
         self._dirty = False
         self._refresh_status()
         if len(written) == 1:
@@ -597,12 +598,15 @@ class BuilderWindow(ThemedWindow):
         self._select([row])
 
     def _steps_context_menu(self, pos):
-        menu = QtWidgets.QMenu(self)
-        for text, slot in (("Move up", lambda: self.move_selected(-1)), ("Move down", lambda: self.move_selected(+1)),
-                           ("Remove", self.remove_selected), ("Skip / unskip", self.toggle_skip),
-                           ("Duplicate", self.duplicate_selected), ("Insert save after", self.insert_save)):
-            menu.addAction(text).triggered.connect(lambda _=False, s=slot: s())
-        menu.exec(self.steps_view.viewport().mapToGlobal(pos))
+        """Right-click removes the step under the cursor (or the selection it belongs to)."""
+        index = self.steps_view.indexAt(pos)
+        if not index.isValid():
+            return
+        if index.row() not in self._selected_rows():
+            self._select([index.row()])
+        n = len(self._selected_rows())
+        self.remove_selected()
+        self.statusBar().showMessage(f"Removed {n} step{'s' if n != 1 else ''} (Ctrl+Z to undo)", 5000)
 
     def _after_structural(self):
         self._dirty = True
@@ -653,8 +657,9 @@ class BuilderWindow(ThemedWindow):
         self._on_recipe_changed()
 
     def browse_outputdir(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Output directory", self.recipe.outputdir or self._last_dir)
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Output directory", self.recipe.outputdir or recent_dirs.get("output"))
         if d:
+            recent_dirs.remember("output", d)
             self.outputdir_edit.setText(d)
             self._on_outputdir_edited()
 
@@ -803,7 +808,7 @@ class BuilderWindow(ThemedWindow):
             spec_cb.setToolTip("AUTOMATIC lets the CalDB pick; ', OPTIONAL' lets the step run without it; or a file path")
             self.calib_grid.addWidget(spec_cb, j, 2)
             type_cb.currentTextChanged.connect(lambda text, jj=j: self._on_calib_type(jj, text))
-            spec_cb.activated.connect(lambda _i, jj=j, cb=spec_cb: self._on_calib_spec(jj, cb))
+            spec_cb.activated.connect(lambda _i, jj=j, cb=spec_cb: self._on_calib_spec(jj, cb, picked=True))
             spec_cb.lineEdit().editingFinished.connect(lambda jj=j, cb=spec_cb: self._on_calib_spec(jj, cb))
         self.calib_grid.setColumnStretch(2, 1)
 
@@ -838,9 +843,15 @@ class BuilderWindow(ThemedWindow):
         self.steps_model.notify_step_changed(rows[0])
         self._on_step_selected()
 
-    def _on_calib_spec(self, j: int, cb: QtWidgets.QComboBox):
+    def _on_calib_spec(self, j: int, cb: QtWidgets.QComboBox, picked: bool = False):
+        """Apply the calibration spec typed or picked in slot ``j``'s combo.
+
+        "Choose file…" opens the chooser only when picked from the list (``picked``), and
+        only once: the dialog taking focus makes the combo's line edit emit
+        editingFinished, which used to open a second, nested chooser.
+        """
         rows = self._selected_rows()
-        if not rows:
+        if not rows or self._choosing_calib:
             return
         step = self.steps_model.step(rows[0])
         items = self._calib_items(step)
@@ -849,12 +860,12 @@ class BuilderWindow(ThemedWindow):
         text = cb.currentText().strip()
         label, old = items[j]
         if text == _SPEC_CHOICES[3]:
-            from .dialogs import CalibChooserDialog
-            dlg = CalibChooserDialog(label, self)
-            if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted or not dlg.path:
-                cb.setCurrentText(self._spec_display(old))
-                return
-            text = dlg.path
+            # never leave the sentinel in the box, so a later focus-out is a no-op
+            cb.setCurrentText(self._spec_display(old))
+            if picked:
+                self._choosing_calib = True
+                QtCore.QTimer.singleShot(0, lambda: self._choose_calib_file(rows[0], step, j, label))
+            return
         new = None if text.startswith("None") else text
         if new == old:
             return
@@ -863,6 +874,28 @@ class BuilderWindow(ThemedWindow):
         self._set_calib_items(step, items)
         self.steps_model.notify_step_changed(rows[0])
         cb.setCurrentText(self._spec_display(new))
+
+    def _choose_calib_file(self, row: int, step, j: int, label: str):
+        """Run the calibration chooser outside the combo's signal handler, then redraw the rows."""
+        from . import dialogs
+        try:
+            dlg = dialogs.CalibChooserDialog(label, self)
+            accepted = dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted and dlg.path
+            path = dlg.path if accepted else None
+        finally:
+            self._choosing_calib = False
+        # the recipe may have changed under the dialog (undo, reload): only apply to the same step
+        if not path or row >= self.steps_model.rowCount() or self.steps_model.step(row) is not step:
+            return
+        items = self._calib_items(step)
+        if j >= len(items) or items[j][0] != label or items[j][1] == path:
+            return
+        self._snapshot()
+        items[j] = (label, path)
+        self._set_calib_items(step, items)
+        self.steps_model.notify_step_changed(row)
+        if self._selected_rows()[:1] == [row]:
+            self._rebuild_calib_rows(step, self.steps_model.info(row))
 
     def edit_arg_in_window(self, index):
         """Pop-out editor for the argument at ``index`` (any column of its row)."""
@@ -965,6 +998,8 @@ class BuilderWindow(ThemedWindow):
         self._refresh_all()
 
     def queue_recipe(self):
+        if automatic_keywords(self.recipe) and not self._ask_fill_automatic_keywords():
+            return
         issues = self.current_issues()
         errors = [i for i in issues if i.severity == "error"]
         if errors:
@@ -991,6 +1026,45 @@ class BuilderWindow(ThemedWindow):
             self.statusBar().showMessage(f"Queued {len(recipes)} recipes ({self.split.describe()})", 8000)
         self._dirty = False
         self._refresh_status()
+
+    def _ask_fill_automatic_keywords(self) -> bool:
+        """Settings still "AUTOMATIC" would reach the step as that text: offer to set them to the
+        output directory (what corgidrp does when it generates a recipe). True to carry on."""
+        found = automatic_keywords(self.recipe)
+        listing = "\n".join(f"  step {i + 1}, {self.recipe.steps[i].name}: {k}" for i, k in found)
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+        box.setWindowTitle("Settings left AUTOMATIC")
+        box.setText(f"{len(found)} step setting{'s are' if len(found) != 1 else ' is'} still AUTOMATIC:\n{listing}")
+        box.setInformativeText("corgidrp fills these in only when it generates a recipe itself. Queued as they are, "
+                               "the step gets the text 'AUTOMATIC' (dark_subtraction then tries to save its dark in a "
+                               "folder called AUTOMATIC).")
+        use = None
+        if self.recipe.outputdir:
+            use = box.addButton("Use output directory", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+            use.setToolTip(self.recipe.outputdir)
+        box.addButton("Set them myself", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if use is None or box.clickedButton() is not use:
+            if found:
+                self._select([found[0][0]])
+            return False
+        self.fill_automatic_keywords(self.recipe.outputdir)
+        return True
+
+    def fill_automatic_keywords(self, folder: str) -> int:
+        """Set every "AUTOMATIC" step setting to ``folder``; returns how many changed."""
+        found = automatic_keywords(self.recipe)
+        if not found:
+            return 0
+        self._snapshot()
+        for i, k in found:
+            self.recipe.steps[i].keywords[k] = folder
+            self.steps_model.notify_step_changed(i)
+        self._on_step_selected()
+        self._refresh_all()
+        self.statusBar().showMessage(f"Set {len(found)} AUTOMATIC setting{'s' if len(found) != 1 else ''} to {folder}", 6000)
+        return len(found)
 
     def _ask_incomplete(self, incomplete: list[Recipe], total: int) -> str | None:
         return ask_incomplete(self, incomplete, total)
@@ -1059,7 +1133,6 @@ class BuilderWindow(ThemedWindow):
         return r == QtWidgets.QMessageBox.StandardButton.Yes
 
     def closeEvent(self, event):
-        self.settings.setValue("builder/last_dir", self._last_dir)
         self.settings.setValue("builder/split_max_files", self.split.max_files)
         self.settings.setValue("builder/split_keywords", self.split.keywords_text)
         self.settings.setValue("builder/geometry", self.saveGeometry())

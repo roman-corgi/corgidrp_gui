@@ -53,6 +53,8 @@ class DatasetWindow(ThemedWindow):
 
     #: emitted with a list of paths when the user sends files to the Recipe Parser
     send_to_parser = QtCore.Signal(object)
+    #: emitted with a list of paths when the user sends files to the Recipe Builder
+    send_to_builder = QtCore.Signal(object)
 
     def __init__(self, parent=None, backend=None):
         super().__init__(parent, title="Dataset Summary")
@@ -61,6 +63,7 @@ class DatasetWindow(ThemedWindow):
         self.jobs = JobRunner()
         self.settings = theming.theme_manager().settings()
         self.parser_handler = None          # callable(list[str]); set by the app
+        self.builder_handler = None         # callable(list[str]); set by the app
         self.records: list[FileRecord] = []
         self.root: ds.SummaryNode | None = None
         self.file_model = SummaryFileModel()
@@ -175,12 +178,18 @@ class DatasetWindow(ThemedWindow):
             hh.setSectionResizeMode(c, QtWidgets.QHeaderView.ResizeMode.Interactive)
             hh.resizeSection(c, w)
         self.tree.itemSelectionChanged.connect(self._on_node_selected)
+        # double-click lists the group's files; the arrow (or Left/Right) still expands
+        self.tree.setExpandsOnDoubleClick(False)
+        self.tree.itemDoubleClicked.connect(lambda item, _col: self.show_file_list(item.data(0, NodeRole)))
         tree_panel.layout().addWidget(self.tree, 1)
         brow = QtWidgets.QHBoxLayout()
         self.parser_btn = QtWidgets.QPushButton("Send group to Recipe Parser")
         self.parser_btn.setProperty("role", "primary")
         self.parser_btn.setToolTip("Load the selected group's files into the Recipe Parser")
         self.parser_btn.clicked.connect(self.send_selected_to_parser)
+        self.builder_btn = QtWidgets.QPushButton("Send group to Recipe Builder")
+        self.builder_btn.setToolTip("Add the selected group's files to the Recipe Builder's inputs")
+        self.builder_btn.clicked.connect(self.send_selected_to_builder)
         self.copy_btn = QtWidgets.QPushButton("Copy summary")
         self.copy_btn.setToolTip("Totals, the grouping tree and the keywords that vary, as plain text")
         self.copy_btn.clicked.connect(self.copy_summary)
@@ -191,6 +200,7 @@ class DatasetWindow(ThemedWindow):
         for b in (self.copy_btn, self.save_btn, self.paths_btn):
             brow.addWidget(b)
         brow.addStretch(1)
+        brow.addWidget(self.builder_btn)
         brow.addWidget(self.parser_btn)
         tree_panel.layout().addLayout(brow)
         self.tree_label = SectionLabel("Groups")
@@ -275,7 +285,6 @@ class DatasetWindow(ThemedWindow):
         self.fold_cb.setChecked(s.value("dataset/fold", True, type=bool))
         self.mode_combo.setCurrentText(s.value("dataset/keyword_mode", MODE_CATALOGUE, type=str))
         self.hide_constant_cb.setChecked(s.value("dataset/only_varying", False, type=bool))
-        self._last_dir = s.value("dataset/last_dir", self.backend.home(), type=str)
         geo = s.value("dataset/geometry")
         if geo is not None:
             self.restoreGeometry(geo)
@@ -287,7 +296,6 @@ class DatasetWindow(ThemedWindow):
         s.setValue("dataset/fold", self.fold_cb.isChecked())
         s.setValue("dataset/keyword_mode", self.mode_combo.currentText())
         s.setValue("dataset/only_varying", self.hide_constant_cb.isChecked())
-        s.setValue("dataset/last_dir", self._last_dir)
         s.setValue("dataset/geometry", self.saveGeometry())
         super().closeEvent(event)
 
@@ -462,6 +470,7 @@ class DatasetWindow(ThemedWindow):
             tip.append("Same for all: " + node.shared_text)
         if varies:
             tip.append("Varies within: " + varies)
+        tip.append("Double-click to list its files")
         for c in range(6):
             item.setToolTip(c, "\n".join(tip))
         if node.key == "unreadable":
@@ -591,6 +600,25 @@ class DatasetWindow(ThemedWindow):
         self.send_to_parser.emit(paths)
         self.statusBar().showMessage(f"Sent {len(paths)} files to the Recipe Parser", 5000)
 
+    def send_selected_to_builder(self):
+        paths = self.selected_paths()
+        if not paths:
+            return
+        if self.builder_handler is not None:
+            self.builder_handler(paths)
+        self.send_to_builder.emit(paths)
+        self.statusBar().showMessage(f"Sent {len(paths)} files to the Recipe Builder", 5000)
+
+    def show_file_list(self, node: ds.SummaryNode | None = None):
+        """Open a window listing the files of ``node`` (default: the selected group)."""
+        node = node if node is not None else self.selected_node()
+        if node is None:
+            return None
+        from .dialogs import FileListDialog
+        dlg = FileListDialog(f"Files in {node.title}", [r.path for r in node.records], self)
+        dlg.show()
+        return dlg
+
     def summary_text(self) -> str:
         return ds.summary_text(self.records, self.hierarchy(), self.fold_cb.isChecked()) if self.records else ""
 
@@ -637,6 +665,7 @@ class DatasetWindow(ThemedWindow):
         busy = self.jobs.busy
         self.clear_btn.setEnabled(have and not busy)
         self.parser_btn.setEnabled(sel and not busy)
+        self.builder_btn.setEnabled(sel and not busy)
         self.copy_btn.setEnabled(have)
         self.save_btn.setEnabled(sel)
         self.paths_btn.setEnabled(sel)

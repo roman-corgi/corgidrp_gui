@@ -7,7 +7,7 @@ import json
 from qtpy import QtCore, QtGui, QtWidgets
 
 from .. import theming
-from ..core.recipes import Recipe, RecipeStep
+from ..core.recipes import Recipe, RecipeStep, is_automatic_keyword
 from ..core.steps import MISSING, SAVE_STEP_NAME, StepCatalog, StepInfo
 from ..core.values import format_value, parse_value, values_equal
 
@@ -341,7 +341,8 @@ class RecipeStepsView(QtWidgets.QListView):
         for r in rows:
             sm.select(self.model().index(r), QtCore.QItemSelectionModel.SelectionFlag.Select)
         if rows:
-            self.setCurrentIndex(self.model().index(rows[0]))
+            # move the current index without collapsing the multi-row selection
+            sm.setCurrentIndex(self.model().index(rows[0]), QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
 
 
 # --------------------------------------------------------------------------- #
@@ -423,13 +424,16 @@ class ArgTableModel(QtCore.QAbstractTableModel):
                 tip += f"\n{spec.description}"
             if explicit:
                 tip += "\n\nSet in this recipe" + ("" if self.is_changed(spec) else " (same as default)")
+            if is_automatic_keyword(v):
+                tip += ("\n\nMust be set: AUTOMATIC is filled in only when corgidrp generates a recipe. "
+                        "Run as is, the step gets the text 'AUTOMATIC'.")
             return tip
         if role == Qt.ItemDataRole.FontRole and col in (0, 1) and self.is_changed(spec):
             f = QtGui.QFont()
             f.setBold(True)
             return f
         if role == Qt.ItemDataRole.ForegroundRole:
-            if col == 1 and (v is MISSING):
+            if col == 1 and (v is MISSING or is_automatic_keyword(v)):
                 return QtGui.QColor(pal.err)
             if col == 1 and self.is_changed(spec):
                 return QtGui.QColor(pal.action if pal.action != pal.text else pal.primary)

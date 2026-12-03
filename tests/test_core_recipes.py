@@ -20,6 +20,18 @@ def test_templates_validate_without_errors(catalog):
         assert not errors, (fname, [str(e) for e in errors])
 
 
+def test_automatic_keyword_is_an_error_only_outside_templates(catalog):
+    from corgidrp_gui.core.recipes import automatic_keywords
+    r = Recipe(name="dark", template=True, steps=[RecipeStep("dark_subtraction", keywords={"outputdir": "AUTOMATIC"})])
+    assert automatic_keywords(r) == [(0, "outputdir")]
+    assert not [i for i in validate_recipe(r, catalog, "L2a") if "must be set" in i.message]
+    r.template = False
+    errs = [i for i in validate_recipe(r, catalog, "L2a") if "must be set" in i.message]
+    assert len(errs) == 1 and errs[0].severity == "error" and errs[0].step_index == 0
+    r.steps[0].keywords["outputdir"] = "/data/out"
+    assert not automatic_keywords(r)
+
+
 def test_validation_catches_bad_recipes(catalog):
     r = Recipe(name="bad", steps=[
         RecipeStep("no_such_step"),

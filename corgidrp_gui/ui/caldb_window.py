@@ -11,6 +11,7 @@ from .. import theming
 from ..backend import default_backend
 from ..core import caldb_info, caldb_ops
 from .base import ThemedWindow
+from . import recent_dirs
 from .dialogs import text_dialog
 from .widgets.themed import Chip, ElidedLabel, Panel, SectionLabel
 from .widgets.workers import JobRunner
@@ -349,8 +350,9 @@ class CalDBWindow(ThemedWindow):
 
     def scan_folder_dialog(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder to scan for calibration files",
-                                                       caldb_info.default_cal_dir() if os.path.isdir(caldb_info.default_cal_dir()) else self.backend.home())
+                                                       recent_dirs.get("calibs", caldb_info.default_cal_dir()))
         if d:
+            recent_dirs.remember("calibs", d)
             self.scan_folder(d, subfolders=True)
 
     def scan_folder(self, folder: str, subfolders: bool = True):
@@ -359,8 +361,10 @@ class CalDBWindow(ThemedWindow):
                         on_done=lambda r: self._finish(r, "Scan folder"), on_fail=self._fail, on_progress=self._on_progress)
 
     def add_files_dialog(self):
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Add calibration files", caldb_info.suggest_dir(None), "FITS (*.fits);;All files (*)")
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Add calibration files",
+                                                          recent_dirs.get("calibs", caldb_info.suggest_dir(None)), "FITS (*.fits);;All files (*)")
         if paths:
+            recent_dirs.remember("calibs", paths[0])
             self.add_files(paths)
 
     def add_files(self, paths: list[str]):
@@ -431,8 +435,9 @@ class CalDBWindow(ThemedWindow):
 
     # ------------------------------------------------------------ which-calib
     def browse_frame(self):
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Science frame", self.settings.value("parser/last_dir", self.backend.home(), type=str), "FITS (*.fits);;All files (*)")
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Science frame", recent_dirs.get("data"), "FITS (*.fits);;All files (*)")
         if p:
+            recent_dirs.remember("data", p)
             self.frame_edit.setText(p)
 
     def run_which(self):

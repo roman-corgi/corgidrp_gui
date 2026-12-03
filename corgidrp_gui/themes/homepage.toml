@@ -21,6 +21,8 @@ line = "#D6D3CC"
 title_bg = "#0B1240"
 title_fg = "#FFD23F"
 field = "#ffffff"
+progress_run = "#ff8c1a"     # recipe progress: orange while running, green when done
+progress_done = "#1e8c3a"
 
 [type]
 ui = "Verdana"

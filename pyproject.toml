@@ -33,5 +33,6 @@ include = ["corgidrp_gui*"]
 corgidrp_gui = ["themes/*.toml", "themes/*.qss", "themes/*.j2", "fonts/*.ttf", "fonts/*.otf", "fonts/LICENSE*"]
 
 [tool.pytest.ini_options]
+markers = ["real_automatic_dialog: Builder tests that drive the AUTOMATIC-settings dialog themselves"]
 testpaths = ["tests"]
 filterwarnings = ["ignore::DeprecationWarning"]

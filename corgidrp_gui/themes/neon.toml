@@ -21,6 +21,8 @@ line = "#2a3566"
 title_bg = "#0b0b1a"
 title_fg = "#00f0ff"
 field = "#05050c"
+progress_run = "#ff9e2c"     # recipe progress: neon orange while running, neon green when done
+progress_done = "#39ff88"
 
 [type]
 ui = "Share Tech Mono"

@@ -93,6 +93,7 @@ class ToolWindows:
         def factory():
             w = DatasetWindow()
             w.parser_handler = lambda paths: self.open_parser().add_files(paths)
+            w.builder_handler = lambda paths: self.open_builder().add_inputs(paths)
             return w
         return self._show("dataset", factory)
 

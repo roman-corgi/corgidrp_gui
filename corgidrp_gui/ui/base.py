@@ -66,6 +66,17 @@ class ThemedWindow(QtWidgets.QMainWindow):
         return self._rainbow
 
     # ---------------------------------------------------------------- menus
+    @property
+    def _last_dir(self) -> str:
+        """Where FITS file and folder dialogs start; shared by all windows (see recent_dirs)."""
+        from . import recent_dirs
+        return recent_dirs.get("data")
+
+    @_last_dir.setter
+    def _last_dir(self, path: str) -> None:
+        from . import recent_dirs
+        recent_dirs.remember("data", path)
+
     def add_menu(self, title: str) -> QtWidgets.QMenu:
         return self._menubar.addMenu(title)
 
