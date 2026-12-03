@@ -39,6 +39,9 @@ def test_console_runs_chain_and_reports_failure(app, mock_l1_files, tmp_path, mo
     jobs = win.enqueue(QueueRequest(chains=[chain], outputdir=out, source="parser"))
     assert [j.status for j in jobs] == ["running", "waiting"]
     assert "running 1" in win.windowTitle()
+    win.table.selectRow(0)
+    win._refresh_current()
+    assert win.progress.property("state") == "running"
     assert win.wait_idle(300000), "chain did not finish in time"
     assert [j.status for j in jobs] == ["done", "done"], [j.message for j in jobs]
     assert len(jobs[0].outputs) == 2 and all(o.endswith("s1.fits") for o in jobs[0].outputs)
@@ -59,6 +62,9 @@ def test_console_runs_chain_and_reports_failure(app, mock_l1_files, tmp_path, mo
     # table and log reflect it
     m = win.model
     assert m.data(m.index(0, 4)) == "done" and m.data(m.index(1, 2)) == "2/2"
+    # the Current recipe bar is colored by state
+    win.table.selectRow(0)
+    assert win.progress.property("state") == "done" and win.progress.value() == 100
     assert "Walker step" in win.log.toPlainText()
     # "show only the selected job" filters, and unticking restores the combined view
     full = win.log.toPlainText()
@@ -89,6 +95,7 @@ def test_console_runs_chain_and_reports_failure(app, mock_l1_files, tmp_path, mo
     # current panel shows the selected failed job
     win.table.selectRow(win.queue.jobs.index(jobs2[0]))
     assert "bad" in win.cur_title.text() and "failed" in win.cur_title.text()
+    assert win.progress.property("state") == "failed"
     win.clear_finished()
     assert not win.queue.jobs
     win.close()

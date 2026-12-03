@@ -21,6 +21,7 @@ from ..core.parser import GroupAnalysis, FileRecord, analyze, analyze_group, fil
 from ..core.queue_items import QueueRequest
 from ..core.splitting import SplitSpec
 from .base import ThemedWindow
+from . import recent_dirs
 from .dialogs import RecipePreviewDialog, pick_folders, text_dialog
 from .queue_bridge import dump_recipes
 from .models import FileTableModel, GroupTableModel, ObjectRole
@@ -300,7 +301,6 @@ class ParserWindow(ThemedWindow):
         self.split_keys_edit.setText(s.value("parser/split_keywords", "", type=str))
         self._split = self.split_spec()
         self.split_label.setText(self._split.describe() if self._split.active else "")
-        self._last_dir = s.value("parser/last_dir", self.backend.home(), type=str)
         geo = s.value("parser/geometry")
         if geo is not None:
             self.restoreGeometry(geo)
@@ -311,7 +311,6 @@ class ParserWindow(ThemedWindow):
         s.setValue("parser/cpgs_xml", self.cpgs_edit.text())
         s.setValue("parser/split_max_files", self.max_files_spin.value())
         s.setValue("parser/split_keywords", self.split_keys_edit.text())
-        s.setValue("parser/last_dir", self._last_dir)
         s.setValue("parser/geometry", self.saveGeometry())
         super().closeEvent(event)
 
@@ -538,10 +537,11 @@ class ParserWindow(ThemedWindow):
     def _on_override_activated(self, index: int):
         text = self.override_combo.itemText(index)
         if text == BROWSE:
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose a recipe or template", self._last_dir, "Recipe JSON (*.json)")
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose a recipe or template", recent_dirs.get("recipes"), "Recipe JSON (*.json)")
             if not path:
                 self._on_group_selected()
                 return
+            recent_dirs.remember("recipes", path)
             text = path
             if self.override_combo.findText(path) < 0:
                 self.override_combo.insertItem(1, path)
@@ -713,19 +713,22 @@ class ParserWindow(ThemedWindow):
         rows = [a for a in self.group_model.rows if a.chains]
         if not rows:
             return
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder for recipe files", self.outputdir or self._last_dir)
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder for recipe files", recent_dirs.get("recipes", self.outputdir))
         if d:
+            recent_dirs.remember("recipes", d)
             self._default_queue(QueueRequest([c for a in rows for c in a.chains], d, source="parser"), folder=d)
 
     def browse_outputdir(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Output directory", self.outputdir or self._last_dir)
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Output directory", self.outputdir or recent_dirs.get("output"))
         if d:
+            recent_dirs.remember("output", d)
             self.outputdir_edit.setText(d)
             self._on_outputdir_changed()
 
     def browse_cpgs(self):
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "CPGS XML", self._last_dir, "XML (*.xml);;All files (*)")
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "CPGS XML", recent_dirs.get("cpgs", self._last_dir), "XML (*.xml);;All files (*)")
         if p:
+            recent_dirs.remember("cpgs", p)
             self.cpgs_edit.setText(p)
 
     def _open_file_externally(self, index):

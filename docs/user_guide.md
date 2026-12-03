@@ -113,8 +113,24 @@ URL in `core/corgicam_link.py`). corgidrp GUI never imports corgicam, so the two
    Changing either control re-parses. Splitting is a memory and bookkeeping tool: keep files
    that a template must see together (polarimetry pairs, dark sequences) in one batch.
 
-The output directory and last folder are remembered between sessions. *File → Save all recipes
-to folder* writes the populated JSON files without running them.
+The output directory is remembered between sessions. *File → Save all recipes to folder*
+writes the populated JSON files without running them.
+
+### Where file dialogs open
+
+Every file and folder dialog opens where you last were for that kind of file, in any window,
+and the GUI remembers it between sessions (saved as soon as you pick something):
+
+| Kind | Dialogs |
+|---|---|
+| FITS data | Add files… / Add folder… in the Parser, Builder, Dataset Summary and Inputs dialog; CalDB science frame |
+| Recipes | Open, save and queue recipe files; *Save all recipes to folder* |
+| Output folders | Output directory pickers |
+| Calibrations | CalDB *Add files…* and *Scan folder…* |
+| CPGS XML | the Parser's CPGS file |
+
+*Add folder…* also keeps its *Include subfolders* switch and filename pattern. The calibration
+chooser in the Builder still opens in the folder of the newest CalDB entry of that type.
 
 ## Recipe Builder
 

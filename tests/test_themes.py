@@ -54,7 +54,8 @@ def test_theme_loads(key):
     t = theming.load_theme(key)
     assert t.key == key
     assert t.meta.name and t.meta.description
-    for name in ("bg", "surface", "text", "primary", "action", "selection", "line", "field"):
+    for name in ("bg", "surface", "text", "primary", "action", "selection", "line", "field",
+                 "progress_run", "progress_done"):
         assert getattr(t.palette, name).startswith("#")
     assert t.type.label_case in ("sentence", "upper", "plain")
     assert t.shape.border_style in ("line", "bevel", "none")

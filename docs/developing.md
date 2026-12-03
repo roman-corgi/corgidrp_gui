@@ -65,7 +65,7 @@ optional `[extras]`. Axes:
 
 | section | keys | effect |
 |---|---|---|
-| palette | bg surface surface_alt text muted primary action secondary selection selection_text ok warn err line title_bg title_fg field | all colors |
+| palette | bg surface surface_alt text muted primary action secondary selection selection_text ok warn err line title_bg title_fg field, optional progress_run progress_done (Status Console bar while running / when done; default secondary / ok) | all colors |
 | type | ui heading data size label_case label_tracking label_size label_weight label_color | fonts, label case/tracking |
 | shape | radius border_width border_style(line/bevel/none) button(pill/flat/bevel/outline) | corners, borders, buttons |
 | structure | panel_frame list_frame field_frame (none/line/bevel) | how many things get a box |

@@ -177,6 +177,23 @@ class Issue:
         return f"{self.severity}: {where}{self.message}"
 
 
+def is_automatic_keyword(value) -> bool:
+    """A step keyword set to the bare placeholder "AUTOMATIC".
+
+    corgidrp replaces it only while ``autogen_recipe`` generates a recipe (the
+    ``outputdir`` of dark_subtraction and create_nd_filter_cal_spec become the recipe's
+    output directory). ``run_recipe`` passes keywords through as they are, so a recipe
+    that reaches it with "AUTOMATIC" uses that literal text, e.g. as a folder name.
+    """
+    return isinstance(value, str) and value.strip().upper() == "AUTOMATIC"
+
+
+def automatic_keywords(recipe: Recipe) -> list[tuple[int, str]]:
+    """(step index, keyword) for every keyword still set to "AUTOMATIC"."""
+    return [(i, k) for i, step in enumerate(recipe.steps)
+            for k, v in (step.keywords or {}).items() if is_automatic_keyword(v)]
+
+
 def jit_calib_id_on(recipe: Recipe) -> bool:
     """Whether the walker looks calibrations up when each step runs: the recipe's own
     ``drpconfig`` setting if it has one, else corgidrp's ``jit_calib_id`` config value."""
@@ -274,6 +291,14 @@ def validate_recipe(recipe: Recipe, catalog: StepCatalog, start_level: str | Non
                     issues.append(Issue("error", f"'{k}' is a calibration argument of {step.name}; set it under 'calibs', not 'keywords'", i))
                 else:
                     issues.append(Issue("error", f"{step.name} has no keyword argument '{k}'", i))
+        # "AUTOMATIC" keywords are filled in only when corgidrp generates a recipe from a
+        # template, so they belong in templates but are a trap in a recipe that will run
+        for k, v in (step.keywords or {}).items():
+            if is_automatic_keyword(v) and not recipe.template:
+                what = "a folder" if "dir" in k.lower() else "a value"
+                issues.append(Issue("error", f"{step.name} keyword '{k}' must be set: it is AUTOMATIC, which corgidrp "
+                                             f"fills in only when it generates a recipe; run as is, the step would get the "
+                                             f"text 'AUTOMATIC'. Set it to {what}", i))
         # required (non-default, non-calib) args must be given
         for a in info.args:
             if a.required and (step.keywords is None or a.name not in step.keywords):

@@ -20,8 +20,14 @@ def mock_l1_files(tmp_path_factory):
     """Two small mock L1 frames made with corgidrp.mocks (headers only matter here)."""
     import corgidrp.mocks as mocks
     d = tmp_path_factory.mktemp("l1")
+    from astropy.io import fits
     ds = mocks.create_prescan_files(filedir=str(d), numfiles=2)
-    return sorted(str(f.filepath) for f in ds)
+    paths = sorted(str(f.filepath) for f in ds)
+    # the mocks stamp FILENAME from a clock that can lag the real file name, so both files
+    # sometimes share one; real data has FILENAME == the file's name, which the tests rely on
+    for p in paths:
+        fits.setval(p, "FILENAME", value=os.path.basename(p), ext=0)
+    return paths
 
 
 @pytest.fixture(scope="session", autouse=True)

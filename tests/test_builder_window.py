@@ -27,6 +27,20 @@ def builder(app, catalog):
     w.close()
 
 
+@pytest.fixture(autouse=True)
+def _answer_automatic_settings(request, monkeypatch):
+    """Queueing a template with settings left AUTOMATIC asks first; answer "Use output directory"
+    (tests marked real_automatic_dialog exercise the dialog itself)."""
+    if request.node.get_closest_marker("real_automatic_dialog"):
+        return
+    from corgidrp_gui.ui.builder_window import BuilderWindow
+
+    def use_outputdir(self):
+        self.fill_automatic_keywords(self.recipe.outputdir)
+        return True
+    monkeypatch.setattr(BuilderWindow, "_ask_fill_automatic_keywords", use_outputdir)
+
+
 def _names(w):
     return w.recipe.step_names
 
@@ -341,3 +355,121 @@ def test_builder_queue_asks_about_missing_calibrations(builder, mock_l1_files, n
     w.recipe.drpconfig["jit_calib_id"] = True
     w.queue_recipe()
     assert not asked and len(got) == 2 and got[1].chains[0][0].steps[0].calibs == {"CoreThroughputCalibration": "AUTOMATIC"}
+
+
+def test_right_click_removes_step(builder):
+    w = builder
+    w.load_template("l1_to_l2b.json")
+    names = list(_names(w))
+    view = w.steps_view
+
+    def pos(row):
+        return view.visualRect(w.steps_model.index(row, 0)).center()
+
+    # an unselected row: only that row goes
+    w._select([0])
+    w._steps_context_menu(pos(2))
+    assert _names(w) == names[:2] + names[3:]
+    # a row inside a multi-selection: the whole selection goes
+    w._select([0, 1])
+    w._steps_context_menu(pos(1))
+    assert _names(w) == names[3:]
+    # empty space does nothing; undo brings steps back
+    w._steps_context_menu(QtCore.QPoint(5, view.viewport().height() - 2))
+    assert _names(w) == names[3:]
+    w.undo()
+    w.undo()
+    assert _names(w) == names
+
+
+def test_choose_calibration_file_opens_one_dialog(builder, monkeypatch, tmp_path):
+    """Picking "Choose file…" opens exactly one chooser, even though the dialog taking focus
+    makes the editable combo emit editingFinished while it is open, and closing it is safe."""
+    from qtpy import QtWidgets
+    from corgidrp_gui.ui import builder_window as bw
+    from corgidrp_gui.ui import dialogs
+
+    w = builder
+    w.load_template("l1_to_l2b.json")
+    row = next(i for i, s in enumerate(w.recipe.steps) if s.calibs)
+    w._select([row])
+    label = next(iter(w.recipe.steps[row].calibs))
+    spec_cb = w.calib_grid.itemAtPosition(0, 2).widget()
+    chosen = str(tmp_path / "picked_cal.fits")
+    opened = []
+
+    class FakeChooser:
+        def __init__(self, lab, parent=None, start_dir=None):
+            opened.append(lab)
+            self.path = chosen
+
+        def exec(self):
+            # what Qt does when the dialog takes focus from the combo's line edit
+            spec_cb.lineEdit().editingFinished.emit()
+            QtWidgets.QApplication.processEvents()
+            return QtWidgets.QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(dialogs, "CalibChooserDialog", FakeChooser)
+    spec_cb.setCurrentText(bw._SPEC_CHOICES[3])
+    spec_cb.activated.emit(3)
+    for _ in range(5):
+        QtWidgets.QApplication.processEvents()
+    assert opened == [label]
+    assert w.recipe.steps[row].calibs[label] == chosen
+    # the inspector shows the chosen file (its widgets may have been rebuilt)
+    assert w.calib_grid.itemAtPosition(0, 2).widget().currentText() == chosen
+    # and a stray editingFinished on the rebuilt combo is a no-op
+    w.calib_grid.itemAtPosition(0, 2).widget().lineEdit().editingFinished.emit()
+    assert opened == [label]
+
+
+@pytest.mark.real_automatic_dialog
+def test_automatic_keyword_is_a_trap(builder, mock_l1_files, tmp_path, monkeypatch):
+    """A step setting left AUTOMATIC (dark_subtraction's outputdir in the l2a_to_l2b template)
+    is an error, shows red in the inspector, and queueing asks before it can go through."""
+    from qtpy import QtGui, QtWidgets
+    from corgidrp_gui import theming
+    from corgidrp_gui.core.recipes import automatic_keywords
+    w = builder
+    w.load_template("l2a_to_l2b.json")
+    row = w.recipe.step_names.index("dark_subtraction")
+    assert automatic_keywords(w.recipe) == [(row, "outputdir")]
+    errs = [i for i in w.current_issues() if i.severity == "error"]
+    assert any(i.step_index == row and "'outputdir' must be set" in i.message for i in errs)
+    assert "must be set" in w.issues_label.text()
+    # the inspector shows the value in the error color, with an explanation
+    w._select([row])
+    am = w.args_model
+    r = next(n for n, spec in enumerate(am.rows) if spec.name == "outputdir")
+    assert am.data(am.index(r, 1)) == "'AUTOMATIC'"
+    assert am.data(am.index(r, 1), QtCore.Qt.ItemDataRole.ForegroundRole) == QtGui.QColor(theming.current_theme().palette.err)
+    assert "Must be set" in am.data(am.index(r, 0), QtCore.Qt.ItemDataRole.ToolTipRole)
+
+    out = str(tmp_path / "out")
+    w.recipe.inputs = list(mock_l1_files)
+    w.recipe.outputdir = out
+    got = []
+    w.recipes_queued.connect(got.append)
+    clicked = {}
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda box: clicked.setdefault("box", box) and 0)
+    # "Set them myself": nothing is queued, the step is selected, the setting stays
+    monkeypatch.setattr(QtWidgets.QMessageBox, "clickedButton",
+                        lambda box: next(b for b in box.buttons() if b.text() == "Set them myself"))
+    w._select([0])
+    w.queue_recipe()
+    assert not got and w._selected_rows() == [row]
+    assert "Use output directory" in [b.text() for b in clicked["box"].buttons()]
+    assert w.recipe.steps[row].keywords["outputdir"] == "AUTOMATIC"
+    # "Use output directory": filled in (undoable), and the error is gone
+    monkeypatch.setattr(QtWidgets.QMessageBox, "clickedButton",
+                        lambda box: next(b for b in box.buttons() if b.text() == "Use output directory"))
+    from corgidrp_gui.ui import builder_window as bw
+    passed_on = []
+    monkeypatch.setattr(bw, "prepare_for_queue", lambda _p, recipes, ask=None: passed_on.extend(recipes) or None)
+    w.queue_recipe()
+    assert passed_on and passed_on[0].steps[row].keywords["outputdir"] == out   # queued copy is filled in
+    assert w.recipe.steps[row].keywords["outputdir"] == out
+    assert not automatic_keywords(w.recipe)
+    assert not any("must be set" in i.message for i in w.current_issues())
+    w.undo()
+    assert w.recipe.steps[row].keywords["outputdir"] == "AUTOMATIC"

@@ -384,6 +384,24 @@ def test_dataset_window(app, mock_l1_files, tmp_path):
     win.parser_handler = sent.append
     win.send_selected_to_parser()
     assert sorted(sent[0]) == sorted(mock_l1_files)
+    # double-clicking a group lists its files, without expanding/collapsing it
+    from qtpy import QtWidgets
+    item = win.tree.topLevelItem(0)
+    expanded = item.isExpanded()
+    win.tree.itemDoubleClicked.emit(item, 0)
+    dlg = next(d for d in win.findChildren(QtWidgets.QDialog) if d.windowTitle().startswith("Files in"))
+    assert dlg.isVisible() and item.isExpanded() == expanded
+    assert sorted(dlg.text.toPlainText().split("\n")) == sorted(os.path.basename(p) for p in mock_l1_files)
+    dlg.full_cb.setChecked(True)
+    assert sorted(dlg.text.toPlainText().split("\n")) == sorted(mock_l1_files)
+    dlg.copy()
+    assert sorted(QtWidgets.QApplication.clipboard().text().split("\n")) == sorted(mock_l1_files)
+    dlg.close()
+    to_builder = []
+    win.builder_handler = to_builder.append
+    assert win.builder_btn.isEnabled()
+    win.send_selected_to_builder()
+    assert sorted(to_builder[0]) == sorted(mock_l1_files)
     win.clear_files()
     assert win.tree.topLevelItemCount() == 0 and win.file_model.rowCount() == 0
     # the Parser hands its records over without re-reading

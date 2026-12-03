@@ -340,8 +340,10 @@ class ConsoleWindow(ThemedWindow):
         return ask_incomplete(self, incomplete, total)
 
     def add_recipe_file_dialog(self):
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Queue recipe files", self.backend.home(), "Recipe JSON (*.json)")
+        from . import recent_dirs
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Queue recipe files", recent_dirs.get("recipes"), "Recipe JSON (*.json)")
         if paths:
+            recent_dirs.remember("recipes", paths[0])
             self.queue_recipe_files(paths)
 
     def dragEnterEvent(self, event):
@@ -461,7 +463,12 @@ class ConsoleWindow(ThemedWindow):
         self._aborting.add(job.id)
         self.log_line(f"[{job.name}] aborting (SIGTERM)…", job)
         proc.terminate()
-        QtCore.QTimer.singleShot(4000, lambda p=proc: p.kill() if p.state() != QtCore.QProcess.ProcessState.NotRunning else None)
+        # SIGKILL if it ignores SIGTERM. The timer is a child of the process, so it is deleted
+        # with it: a process that exits promptly (and is deleteLater'd) never sees it fire.
+        kill_timer = QtCore.QTimer(proc)
+        kill_timer.setSingleShot(True)
+        kill_timer.timeout.connect(lambda p=proc: p.kill() if p.state() != QtCore.QProcess.ProcessState.NotRunning else None)
+        kill_timer.start(4000)
 
     # --------------------------------------------------------------- actions
     def selected_jobs(self) -> list[RecipeJob]:
@@ -641,6 +648,7 @@ class ConsoleWindow(ThemedWindow):
             self.cur_title.setText("No recipe selected")
             self.cur_step_label.clear()
             self.progress.setValue(0)
+            self._set_progress_state("")
             for v in self.kv_labels.values():
                 v.setFullText("—")
             return
@@ -664,6 +672,8 @@ class ConsoleWindow(ThemedWindow):
         if job.status == "done":
             done = total
         self.progress.setValue(int(100 * done / total) if total else 0)
+        self._set_progress_state({"running": "running", "done": "done",
+                                  "failed": "failed", "aborted": "failed"}.get(job.status, ""))
         if p.current_step and job.status == "running":
             self.cur_step_label.setText(f"Step {p.current_step.index} of {p.current_step.total}: {p.current_step.name}  ({_fmt_elapsed(p.current_step.elapsed)})")
         else:
@@ -678,6 +688,12 @@ class ConsoleWindow(ThemedWindow):
         if job.returncode is not None:
             proc = f"exit {job.returncode}"
         self.kv_labels["process"].setFullText(f"{proc} · {_fmt_elapsed(job.elapsed)}")
+
+    def _set_progress_state(self, state: str):
+        """Color the recipe bar by job state (theme tokens progress_run / progress_done / err)."""
+        if self.progress.property("state") != state:
+            self.progress.setProperty("state", state)
+            theming.repolish(self.progress)
 
     def _tick(self):
         if self.queue.running:

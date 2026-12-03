@@ -56,9 +56,11 @@ class RecipePreviewDialog(QtWidgets.QDialog):
         r = self.current_recipe()
         if r is None:
             return
-        start = os.path.join(r.outputdir or os.path.expanduser("~"), f"{r.name}_recipe.json")
+        from . import recent_dirs
+        start = os.path.join(recent_dirs.get("recipes", r.outputdir), f"{r.name}_recipe.json")
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save recipe", start, "Recipe JSON (*.json)")
         if path:
+            recent_dirs.remember("recipes", path)
             r.save(path)
 
 
@@ -80,6 +82,48 @@ def text_dialog(parent, title: str, text: str, mono: bool = True):
     lay.addWidget(bb)
     d.open()
     return d
+
+
+class FileListDialog(QtWidgets.QDialog):
+    """A non-modal list of file names (full paths on request), with a copy button."""
+
+    def __init__(self, title: str, paths: list[str], parent=None):
+        super().__init__(parent)
+        self.paths = list(paths)
+        self.setWindowTitle(title)
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(640, 460)
+        lay = QtWidgets.QVBoxLayout(self)
+        n = len(self.paths)
+        lay.addWidget(QtWidgets.QLabel(f"{n} file{'s' if n != 1 else ''}"))
+        self.text = QtWidgets.QPlainTextEdit()
+        self.text.setProperty("role", "log")
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        lay.addWidget(self.text, 1)
+        row = QtWidgets.QHBoxLayout()
+        self.full_cb = QtWidgets.QCheckBox("Show full paths")
+        self.full_cb.toggled.connect(self._fill)
+        row.addWidget(self.full_cb)
+        row.addStretch(1)
+        copy = QtWidgets.QPushButton("Copy")
+        copy.setToolTip("Copy the list as shown, one per line")
+        copy.clicked.connect(self.copy)
+        row.addWidget(copy)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(self.close)
+        row.addWidget(bb)
+        lay.addLayout(row)
+        self._fill()
+
+    def lines(self) -> list[str]:
+        return list(self.paths) if self.full_cb.isChecked() else [os.path.basename(p) for p in self.paths]
+
+    def _fill(self, *_):
+        self.text.setPlainText("\n".join(self.lines()))
+
+    def copy(self):
+        QtWidgets.QApplication.clipboard().setText("\n".join(self.lines()))
 
 
 class FolderPickerDialog(QtWidgets.QFileDialog):
@@ -137,12 +181,23 @@ class FolderPickerDialog(QtWidgets.QFileDialog):
 
 
 def pick_folders(parent, caption: str, start: str | None = None) -> tuple[list[str], bool, str]:
-    """Run a :class:`FolderPickerDialog`; returns ``(folders, recursive, pattern)``, folders empty when cancelled."""
-    dlg = FolderPickerDialog(parent, caption, start)
+    """Run a :class:`FolderPickerDialog`; returns ``(folders, recursive, pattern)``, folders empty when cancelled.
+
+    Starts in ``start`` (default: the last FITS folder) with the subfolder switch and pattern
+    used last time, and remembers all three when folders are chosen.
+    """
+    from . import recent_dirs
+    recursive, pattern = recent_dirs.folder_options()
+    dlg = FolderPickerDialog(parent, caption, start or recent_dirs.get("data"), pattern=pattern)
+    dlg.recursive_cb.setChecked(recursive)
     try:
         if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return [], False, "*.fits"
-        return dlg.folders(), dlg.recursive, dlg.pattern
+        folders = dlg.folders()
+        if folders:
+            recent_dirs.remember("data", folders[0])
+            recent_dirs.remember_folder_options(dlg.recursive, dlg.pattern)
+        return folders, dlg.recursive, dlg.pattern
     finally:
         dlg.deleteLater()
 
@@ -184,6 +239,10 @@ class InputsDialog(QtWidgets.QDialog):
 
     def add_files(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Add input files", self._start, "FITS files (*.fits *.fit *.fits.gz);;All files (*)")
+        if paths:
+            from . import recent_dirs
+            recent_dirs.remember("data", paths[0])
+            self._start = os.path.dirname(paths[0])
         self._add(paths)
 
     def add_folder(self):
@@ -403,6 +462,8 @@ class CalibChooserDialog(QtWidgets.QDialog):
     def browse(self):
         p, _ = QtWidgets.QFileDialog.getOpenFileName(self, f"Choose a {self.label} file", self._start_dir, "FITS (*.fits);;All files (*)")
         if p:
+            from . import recent_dirs
+            recent_dirs.remember("calibs", p)
             self.path = p
             QtWidgets.QDialog.accept(self)
 

@@ -77,6 +77,9 @@ class Palette:
     title_bg: str = "#00276b"
     title_fg: str = "#ffffff"
     field: str = "#ffffff"
+    # Status Console recipe progress bar; empty falls back to secondary / ok
+    progress_run: str = ""
+    progress_done: str = ""
 
 
 @dataclass

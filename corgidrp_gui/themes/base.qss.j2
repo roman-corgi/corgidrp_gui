@@ -847,6 +847,12 @@ QProgressBar::chunk {
     border-radius: 4px;
     {% endif %}
 }
+/* recipe state colors (Status Console): only the fill changes, the theme keeps its shape */
+QProgressBar[state="running"]::chunk { background: {{ p.progress_run or p.secondary }}; }
+QProgressBar[state="done"]::chunk { background: {{ p.progress_done or p.ok }}; }
+/* a done bar is full, so its percentage sits entirely on the fill */
+QProgressBar[state="done"] { color: {{ (p.progress_done or p.ok) | on }}; }
+QProgressBar[state="failed"]::chunk { background: {{ p.err }}; }
 
 /* ===================================================== tabs ===== */
 QTabWidget::pane {
