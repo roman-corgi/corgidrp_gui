@@ -75,6 +75,7 @@ class BuilderWindow(ThemedWindow):
         m = self.add_menu("&File")
         self._act(m, "New recipe", self.new_recipe, "Ctrl+N")
         self._act(m, "Start from template…", self.start_from_template_dialog, "Ctrl+T")
+        self._act(m, "Start from recipe file…", self.start_from_recipe_dialog, "Ctrl+Shift+O")
         self._act(m, "Open recipe…", self.open_recipe_dialog, "Ctrl+O")
         self._act(m, "Add input files…", self.add_input_files_dialog, "Ctrl+I")
         self.template_menu = m.addMenu("New from template")
@@ -177,11 +178,19 @@ class BuilderWindow(ThemedWindow):
         head.addWidget(self.level_chip, 0, 3)
         head.addWidget(QtWidgets.QLabel("Template"), 1, 0)
         self.origin_label = ElidedLabel("none")
-        head.addWidget(self.origin_label, 1, 1)
+        head.addWidget(self.origin_label, 1, 1, 1, 3)
         self.start_template_btn = QtWidgets.QPushButton("Start from template…")
         self.start_template_btn.setToolTip("Replace the recipe with a shipped or user template (Ctrl+T)")
         self.start_template_btn.clicked.connect(self.start_from_template_dialog)
-        head.addWidget(self.start_template_btn, 1, 2, 1, 2)
+        self.start_recipe_btn = QtWidgets.QPushButton("Start from recipe file…")
+        self.start_recipe_btn.setToolTip("Use any recipe JSON file as the starting point (Ctrl+Shift+O). "
+                                         "Input files and the output folder you already set are kept.")
+        self.start_recipe_btn.clicked.connect(self.start_from_recipe_dialog)
+        start_row = QtWidgets.QHBoxLayout()
+        start_row.addWidget(self.start_template_btn)
+        start_row.addWidget(self.start_recipe_btn)
+        start_row.addStretch(1)
+        head.addLayout(start_row, 2, 1, 1, 3)
         head.setColumnStretch(1, 1)
         rec_panel.layout().addLayout(head)
         self.steps_view = RecipeStepsView()
@@ -259,6 +268,12 @@ class BuilderWindow(ThemedWindow):
         self.reset_arg_btn.clicked.connect(self.reset_selected_arg)
         self.reset_all_btn = QtWidgets.QPushButton("Reset all to defaults")
         self.reset_all_btn.clicked.connect(self.args_model.reset_all)
+        self.add_kw_btn = QtWidgets.QPushButton("Add keyword…")
+        self.add_kw_btn.setToolTip("Add a keyword this step passes on through **kwargs\n"
+                                   "(for do_psf_subtraction: pyKLIP options such as numbasis, annuli, mode)")
+        self.add_kw_btn.clicked.connect(lambda: self.add_extra_keyword())
+        self.add_kw_btn.setEnabled(False)
+        arow.addWidget(self.add_kw_btn)
         arow.addWidget(self.reset_arg_btn)
         arow.addWidget(self.reset_all_btn)
         arow.addStretch(1)
@@ -390,6 +405,22 @@ class BuilderWindow(ThemedWindow):
         self._template_origin_name = ""
         self._set_recipe(Recipe(name="new_recipe"))
 
+    def start_with_inputs(self, paths: list[str], outputdir: str = "", name: str = "new_recipe") -> bool:
+        """A new, empty recipe whose inputs are ``paths`` (the Status Console's finished outputs).
+        Pick a template next; it keeps these inputs."""
+        if not self._confirm_discard():
+            return False
+        self._template_origin = None
+        self._template_origin_name = ""
+        self._set_recipe(Recipe(name=name, inputs=list(paths), outputdir=outputdir))
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        n = len(paths)
+        self.statusBar().showMessage(f"New recipe with {n} input file{'s' if n != 1 else ''}; "
+                                     "choose Start from template… to add steps", 8000)
+        return True
+
     def start_from_template_dialog(self):
         """Searchable template chooser; loads the chosen template as the new recipe."""
         current = self._template_origin_name.split("  ")[0] if self._template_origin_name else None
@@ -411,10 +442,18 @@ class BuilderWindow(ThemedWindow):
             return
         r = Recipe.from_dict(tpl, source_path=self.catalog.template_paths.get(name))
         r.template = False
+        # input files and the output folder already set (from the Dataset Summary or a finished run) stay
+        cur = self.recipe
+        kept = []
+        if cur.inputs and not r.inputs:
+            r.inputs = list(cur.inputs)
+            kept.append(f"{len(cur.inputs)} input file{'s' if len(cur.inputs) != 1 else ''}")
+        if cur.outputdir and not r.outputdir:
+            r.outputdir = cur.outputdir
         self._template_origin = Recipe.from_dict(tpl)
         self._template_origin_name = name + ("  (user template)" if self.catalog.is_user_template(name) else "")
         self._set_recipe(r)
-        self.statusBar().showMessage(f"Loaded template {name}", 5000)
+        self.statusBar().showMessage(f"Loaded template {name}" + (f"; kept your {kept[0]}" if kept else ""), 5000)
 
     def load_recipe(self, recipe: Recipe, origin: Recipe | None = None):
         """Used by the Parser: edit a populated recipe."""
@@ -444,6 +483,45 @@ class BuilderWindow(ThemedWindow):
                 QtWidgets.QMessageBox.warning(self, "Open recipe", f"Could not read {path}:\n{exc}")
                 return
             self.load_recipe(r)
+
+    def start_from_recipe_dialog(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Start from recipe file", recent_dirs.get("recipes"),
+                                                        "Recipe JSON (*.json);;All files (*)")
+        if path:
+            self.start_from_recipe_file(path)
+
+    def start_from_recipe_file(self, path: str) -> bool:
+        """Use an external recipe (or template) file as the starting point, like a template.
+
+        Its steps, keywords, calibrations, name and DRP config replace the current recipe. Input files and the
+        output folder already set in the Builder are kept; the file's own are used only when none are set.
+        Reset to template returns to the file's contents.
+        """
+        recent_dirs.remember("recipes", path)
+        try:
+            r = Recipe.load(path)
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, "Start from recipe file", f"Could not read {path}:\n{exc}")
+            return False
+        if not self._confirm_discard():
+            return False
+        kept = []
+        cur = self.recipe
+        if cur.inputs:
+            r.inputs = list(cur.inputs)
+            kept.append(f"{len(cur.inputs)} input file{'s' if len(cur.inputs) != 1 else ''}")
+        if cur.outputdir:
+            r.outputdir = cur.outputdir
+            kept.append("output folder")
+        origin = r.copy()
+        r.template = False
+        r.source_path = None       # a new recipe: saving should not overwrite the file it started from
+        self._template_origin = origin
+        self._template_origin_name = os.path.basename(path)
+        self._set_recipe(r)
+        self.statusBar().showMessage(f"Started from {os.path.basename(path)}"
+                                     + (f"; kept your {' and '.join(kept)}" if kept else ""), 6000)
+        return True
 
     def _set_recipe(self, recipe: Recipe):
         self._undo.clear()
@@ -748,6 +826,7 @@ class BuilderWindow(ThemedWindow):
         step = self.steps_model.step(rows[0]) if rows else None
         info = self.steps_model.info(rows[0]) if rows else None
         self.args_model.set_step(step, info)
+        self.add_kw_btn.setEnabled(step is not None and len(rows) == 1 and info is not None and info.accepts_var_kwargs)
         if step is None:
             self.step_title.setText("Select a step")
             self.step_summary.clear()
@@ -921,7 +1000,9 @@ class BuilderWindow(ThemedWindow):
         spec = self.args_model.rows[index.row()]
         value, explicit = self.args_model.current_value(spec)
         lines = [spec.name + (f"  ({spec.type_str})" if spec.type_str else ""), ""]
-        if spec.default is MISSING:
+        if self.args_model.is_extra(spec):
+            lines.append("Passed through **kwargs (empty value or Reset argument removes it)")
+        elif spec.default is MISSING:
             lines.append("Default: (required)")
         else:
             lines.append(f"Default: {format_value(spec.default)}")
@@ -939,6 +1020,28 @@ class BuilderWindow(ThemedWindow):
             return None
         spec = self.args_model.rows[index.row()]
         return text_dialog(self, f"Argument: {spec.name}", self.arg_description_text(index), mono=False)
+
+    def add_extra_keyword(self, name: str | None = None, text: str | None = None) -> bool:
+        """Add a ``**kwargs`` keyword to the selected step (asks for it unless ``name`` and ``text`` are given)."""
+        step, info = self.args_model.step, self.args_model.info
+        if step is None or info is None or not info.accepts_var_kwargs:
+            return False
+        from .dialogs import AddKeywordDialog
+        dlg = AddKeywordDialog(info, step.keywords or {}, self)
+        if name is not None and text is not None:
+            dlg.set_values(name, text)
+            if dlg.problem():
+                self.statusBar().showMessage(dlg.problem(), 6000)
+                return False
+        elif dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return False
+        self._snapshot()
+        row = self.args_model.add_keyword(dlg.name(), dlg.text())
+        if row >= 0:
+            self.args_view.setCurrentIndex(self.args_model.index(row, 1))
+            self.args_view.scrollTo(self.args_model.index(row, 1))
+        self.statusBar().showMessage(f"{info.name}: {dlg.name()} = {dlg.text()}", 5000)
+        return True
 
     def reset_selected_arg(self):
         idx = self.args_view.currentIndex()
@@ -1016,7 +1119,9 @@ class BuilderWindow(ThemedWindow):
         recipes = prepare_for_queue(self, self.split_recipes(), ask=self._ask_incomplete)
         if not recipes:
             return
-        req = QueueRequest(chains=[[r] for r in recipes], outputdir=self.recipe.outputdir, source="builder")
+        # the split parts share one input list: the Status Console gathers their outputs together
+        req = QueueRequest(chains=[[r] for r in recipes], outputdir=self.recipe.outputdir, source="builder",
+                           input_sets=["builder"] * len(recipes))
         handled = bool(self.queue_handler(req)) if self.queue_handler else False
         self.recipes_queued.emit(req)
         if not handled and self.queue_handler is None:
@@ -1108,7 +1213,7 @@ class BuilderWindow(ThemedWindow):
         warns = [i for i in issues if i.severity == "warning"]
         pal = theming.current_theme().palette
         if not self.recipe.steps:
-            self.issues_label.setText("Empty recipe. Drag steps in from the catalog, or click Start from template… (Ctrl+T).")
+            self.issues_label.setText("Empty recipe. Drag steps in from the catalog, or click Start from template… (Ctrl+T) or Start from recipe file… (Ctrl+Shift+O).")
             self.issues_label.setStyleSheet(f"color: {pal.muted}")
         elif not issues:
             self.issues_label.setText("No problems found.")

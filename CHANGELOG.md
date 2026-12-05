@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- Dataset Summary: grouping by `PA_APER` puts angles that differ by less than 1° from their neighbour in
+  one group (also across 360°/0°), titled with the range, e.g. `PA_APER = 14 – 14.8`. Other keywords
+  still group by exact value (`dataset.GROUP_TOLERANCE`).
+- Recipe Builder: *Add keyword…* adds keywords a step takes through `**kwargs` (e.g. pyKLIP options for
+  `do_psf_subtraction`: `numbasis`, `annuli`, `mode`, …). The step catalog now records the `**kwargs`
+  name and, by reading the step's source, the functions they are forwarded to and those functions'
+  arguments, which the dialog offers by name with type, default and description. Older cached catalogs
+  load unchanged and fall back to the names quoted in the docstring until rebuilt. Extra keyword rows say
+  where they go; an empty value or *Reset argument* removes them.
+- Status Console: *Open outputs in Builder* (View menu, Ctrl+B) starts a new Recipe Builder recipe whose inputs
+  are the files the selected recipe wrote. When its input list was split into several recipes (Builder or
+  Parser split rules), the outputs of every part go in together, and the button says how many parts; if some
+  parts have not finished, it asks first. For chained recipes it takes the last recipe of each chain.
+- Recipe Builder: loading a template keeps the input files and output folder already set (as *Start from
+  recipe file…* did), so files sent from the Status Console or the Dataset Summary survive picking a template.
+- A **Window** menu in every window (the macOS top menu bar; each window's menu bar on Linux and Windows)
+  lists the open corgidrp GUI windows, checks the current one and brings the chosen one to the front
+  (Ctrl/⌘ 1–9 for the first nine; minimized windows are restored). It also has Minimize (Ctrl/⌘ M),
+  Zoom / Maximize and Bring All to Front. `ThemedWindow.add_help_menu` adds it just before Help.
+- Dataset Summary: Ctrl- or Shift-click selects several groups. *Send to Recipe Parser* / *Recipe Builder*,
+  *Copy paths*, *Save file list…*, *List files…* and corgicam use all of them together (each file once); the
+  keyword and file panes follow the last group clicked.
+- Status Console: recipes with `process_in_chunks` show progress across every chunk. The walker repeats
+  the step list for each chunk of `chunk_size` files, which used to fill the bar after the first chunk and
+  mix chunks in the step strip. The bar now counts steps × chunks, the step line reads
+  *Chunk 2 of 4 · Step 3 of 6*, the queue's Progress column shows the chunk, the step strip follows the
+  current chunk (times summed over chunks), and a failure message names its chunk.
+- Status Console: every run writes its full log (command, output, traceback, final status) to
+  `~/.corgidrp_gui/queue/<job id>_<recipe>.log`, next to its recipe. It is kept after the job leaves the
+  queue or the GUI closes; **Details** shows the path, and after a restart Details and the job's log pane
+  read it back from the file.
+- Recipe Builder: *Start from recipe file…* (button under the Template label, File menu, Ctrl+Shift+O) uses an
+  external recipe JSON as the starting point, like a template. It keeps the input files and output directory
+  already set, and *Reset to template* returns to the file. The start buttons moved to their own row so the
+  template name is no longer cut off.
 - Dataset Summary: a search box above the keyword table (Ctrl+F, Esc clears). It finds keywords by name,
   kind, description or value, across every header keyword of the selected group, not only the catalogue.
   Name matches come first. "Only keywords that vary" and the varying mode still narrow it.

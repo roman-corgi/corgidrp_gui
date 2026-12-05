@@ -156,3 +156,47 @@ def test_console_queue_files_resolves_calibrations(app, mock_l1_files, nonlin_ca
     psf = Recipe.load(jobs[1].recipe_path)
     assert psf.steps[0].calibs == {"CoreThroughputCalibration": "AUTOMATIC"} and psf.drpconfig.get("jit_calib_id") is True
     win.close()
+
+
+def test_open_outputs_of_all_split_parts_in_builder(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("CORGIDRP_GUI_HOME", str(tmp_path / "home"))
+    from corgidrp_gui.core.queue import JobQueue
+    from corgidrp_gui.core.queue_items import QueueRequest
+    from corgidrp_gui.ui.console_window import ConsoleWindow
+    out = tmp_path / "out"
+    out.mkdir()
+    q = JobQueue()
+    q.paused = True                                           # nothing runs; statuses are set by hand
+    win = ConsoleWindow(queue=q, restore=False)
+    got = []
+    win.inputs_handler = lambda paths, outdir: got.append((paths, outdir))
+    parts = [[_tiny(f"r_part{i}of3", [], str(out), "x")] for i in (1, 2, 3)]
+    jobs = win.enqueue(QueueRequest(chains=parts, outputdir=str(out), source="builder", input_sets=["b"] * 3))
+    for i, j in enumerate(jobs[:2]):
+        f = out / f"part{i}.fits"
+        f.write_text("x")
+        j.status, j.outputs = "done", [str(f)]
+    win.table.selectRow(1)
+    win._update_buttons()
+    assert win.outputs_builder_btn.isEnabled() and "all 3 parts" in win.outputs_builder_btn.text()
+    # part 3 has not run: the console asks first
+    asked = []
+    monkeypatch.setattr(win, "_ask_partial", lambda n, unfinished, n_parts: asked.append((n, len(unfinished), n_parts)) or False)
+    assert not win.open_outputs_in_builder() and asked == [(2, 1, 3)] and not got
+    f = out / "part2.fits"
+    f.write_text("x")
+    jobs[2].status, jobs[2].outputs = "done", [str(f)]
+    assert win.open_outputs_in_builder()
+    assert got == [([str(out / f"part{i}.fits") for i in range(3)], str(out))]
+    assert len(asked) == 1
+
+
+def test_builder_starts_with_inputs_and_keeps_them_for_a_template(app, tmp_path):
+    from corgidrp_gui.ui.builder_window import BuilderWindow
+    w = BuilderWindow()
+    paths = [str(tmp_path / f"f{i}.fits") for i in range(3)]
+    assert w.start_with_inputs(paths, str(tmp_path))
+    assert w.recipe.inputs == paths and w.recipe.outputdir == str(tmp_path) and not w.recipe.steps
+    w.load_template("l2a_to_l2b.json")
+    assert w.recipe.steps and w.recipe.inputs == paths and w.recipe.outputdir == str(tmp_path)
+    w.close()

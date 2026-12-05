@@ -46,3 +46,17 @@ def test_cache_file_lifecycle(tmp_path, monkeypatch):
     assert len(c2) == len(cat)
     c3 = rebuild_catalog()
     assert not catalog_status().stale and len(c3) == len(cat)
+
+
+def test_var_kwargs_round_trip_and_old_caches(catalog):
+    d = catalog_to_dict(catalog)
+    c2 = catalog_from_dict(json.loads(json.dumps(d)))
+    a, b = catalog.get("do_psf_subtraction"), c2.get("do_psf_subtraction")
+    assert (b.var_kwargs_name, b.var_kwargs_targets) == (a.var_kwargs_name, a.var_kwargs_targets)
+    assert [(x.name, x.default) for x in b.var_kwargs_args] == [(x.name, x.default) for x in a.var_kwargs_args]
+    # a cache written before these keys existed still loads
+    for s in d["steps"]:
+        for k in ("var_kwargs_name", "var_kwargs_targets", "var_kwargs_args"):
+            s.pop(k)
+    old = catalog_from_dict(json.loads(json.dumps(d))).get("do_psf_subtraction")
+    assert old.var_kwargs_args == [] and "numbasis" in [x.name for x in old.extra_keyword_suggestions()]

@@ -83,7 +83,7 @@ class DatasetWindow(ThemedWindow):
         self._act(m, "Add folder…", self.add_folder_dialog, "Ctrl+Shift+O")
         m.addSeparator()
         self._act(m, "Copy summary as text", self.copy_summary, "Ctrl+Shift+C")
-        self._act(m, "Save file list of selected group…", self.save_file_list, "Ctrl+S")
+        self._act(m, "Save file list of selected groups…", self.save_file_list, "Ctrl+S")
         m.addSeparator()
         self._act(m, "Close", self.close, "Ctrl+Q")
         e = self.add_menu("&Edit")
@@ -170,7 +170,8 @@ class DatasetWindow(ThemedWindow):
         self.tree.setHeaderLabels(["Group", "Files", "Same for all", "Varies within", "Time", "Exposure"])
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(False)
-        self.tree.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        # Ctrl/Shift-click selects several groups; the panes below follow the last one clicked
+        self.tree.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
         hh = self.tree.header()
         hh.setStretchLastSection(False)
         hh.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Interactive)
@@ -189,10 +190,11 @@ class DatasetWindow(ThemedWindow):
         brow = QtWidgets.QHBoxLayout()
         self.parser_btn = QtWidgets.QPushButton("Send group to Recipe Parser")
         self.parser_btn.setProperty("role", "primary")
-        self.parser_btn.setToolTip("Load the selected group's files into the Recipe Parser")
+        self.parser_btn.setToolTip("Load the selected groups' files into the Recipe Parser together\n"
+                                   "(Ctrl- or Shift-click to select several groups)")
         self.parser_btn.clicked.connect(self.send_selected_to_parser)
         self.builder_btn = QtWidgets.QPushButton("Send group to Recipe Builder")
-        self.builder_btn.setToolTip("Add the selected group's files to the Recipe Builder's inputs")
+        self.builder_btn.setToolTip("Add the selected groups' files to the Recipe Builder's inputs")
         self.builder_btn.clicked.connect(self.send_selected_to_builder)
         self.copy_btn = QtWidgets.QPushButton("Copy summary")
         self.copy_btn.setToolTip("Totals, the grouping tree and the keywords that vary, as plain text")
@@ -545,8 +547,23 @@ class DatasetWindow(ThemedWindow):
 
     # ------------------------------------------------------------ selection
     def selected_node(self) -> ds.SummaryNode | None:
+        """The group the keyword and file panes show: the last one clicked among those selected."""
         items = self.tree.selectedItems()
-        return items[0].data(0, NodeRole) if items else None
+        if not items:
+            return None
+        cur = self.tree.currentItem()
+        return (cur if cur is not None and cur.isSelected() else items[0]).data(0, NodeRole)
+
+    def selected_nodes(self) -> list[ds.SummaryNode]:
+        """Every selected group, in tree order."""
+        chosen = {id(it) for it in self.tree.selectedItems()}
+        out = []
+        it = QtWidgets.QTreeWidgetItemIterator(self.tree)
+        while it.value():
+            if id(it.value()) in chosen and it.value().data(0, NodeRole) is not None:
+                out.append(it.value().data(0, NodeRole))
+            it += 1
+        return out
 
     def _on_node_selected(self):
         node = self.selected_node()
@@ -554,8 +571,11 @@ class DatasetWindow(ThemedWindow):
         records = node.records if node is not None else []
         self.file_model.set_records(records)
         self.file_view.resizeColumnsToContents()
+        n_sel = len(self.tree.selectedItems())
         if node is not None:
-            self.files_label.setRawText(f"Files · {node.n_files} in {node.title}")
+            more = f"  (+{n_sel - 1} more group{'s' if n_sel > 2 else ''} selected: {len(self.selected_paths())} files in all)" \
+                if n_sel > 1 else ""
+            self.files_label.setRawText(f"Files · {node.n_files} in {node.title}{more}")
         else:
             self.files_label.setRawText("Files")
         self._update_buttons()
@@ -649,17 +669,27 @@ class DatasetWindow(ThemedWindow):
         if self.tree.itemAt(pos) is None or self.selected_node() is None:
             return
         menu = QtWidgets.QMenu(self)
+        what = self._groups_word()
         if self.can_view():
-            menu.addAction("Open the group's files in corgicam", self.view_selected_group)
-        menu.addAction("List files…", self.show_file_list)
-        menu.addAction("Send group to Recipe Builder", self.send_selected_to_builder).setEnabled(self.builder_btn.isEnabled())
-        menu.addAction("Send group to Recipe Parser", self.send_selected_to_parser).setEnabled(self.parser_btn.isEnabled())
+            menu.addAction("Open the group's files in corgicam" if what == "group" else f"Open the {what}' files in corgicam",
+                           self.view_selected_group)
+        menu.addAction("List files…", lambda: self.show_file_list(None))
+        menu.addAction(f"Send {what} to Recipe Builder", self.send_selected_to_builder).setEnabled(self.builder_btn.isEnabled())
+        menu.addAction(f"Send {what} to Recipe Parser", self.send_selected_to_parser).setEnabled(self.parser_btn.isEnabled())
         menu.addAction("Copy paths", self.copy_paths)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def selected_paths(self) -> list[str]:
-        node = self.selected_node()
-        return [r.path for r in node.records] if node is not None else []
+        """Files of every selected group, in tree order, each once (a group and its subgroup may both be selected)."""
+        return list(dict.fromkeys(r.path for node in self.selected_nodes() for r in node.records))
+
+    def _groups_word(self) -> str:
+        n = len(self.tree.selectedItems())
+        return "group" if n < 2 else f"{n} groups"
+
+    def _sent_message(self, n_files: int, where: str) -> str:
+        n = len(self.selected_nodes())
+        return f"Sent {n_files} files" + (f" from {n} groups" if n > 1 else "") + f" to the {where}"
 
     def send_selected_to_parser(self):
         paths = self.selected_paths()
@@ -668,7 +698,7 @@ class DatasetWindow(ThemedWindow):
         if self.parser_handler is not None:
             self.parser_handler(paths)
         self.send_to_parser.emit(paths)
-        self.statusBar().showMessage(f"Sent {len(paths)} files to the Recipe Parser", 5000)
+        self.statusBar().showMessage(self._sent_message(len(paths), "Recipe Parser"), 5000)
 
     def send_selected_to_builder(self):
         paths = self.selected_paths()
@@ -677,14 +707,18 @@ class DatasetWindow(ThemedWindow):
         if self.builder_handler is not None:
             self.builder_handler(paths)
         self.send_to_builder.emit(paths)
-        self.statusBar().showMessage(f"Sent {len(paths)} files to the Recipe Builder", 5000)
+        self.statusBar().showMessage(self._sent_message(len(paths), "Recipe Builder"), 5000)
 
     def show_file_list(self, node: ds.SummaryNode | None = None):
-        """Open a window listing the files of ``node`` (default: the selected group)."""
+        """Open a window listing the files of ``node`` (default: every selected group)."""
+        from .dialogs import FileListDialog
+        if node is None and len(self.selected_nodes()) > 1:
+            dlg = FileListDialog(f"Files in {len(self.selected_nodes())} groups", self.selected_paths(), self)
+            dlg.show()
+            return dlg
         node = node if node is not None else self.selected_node()
         if node is None:
             return None
-        from .dialogs import FileListDialog
         dlg = FileListDialog(f"Files in {node.title}", [r.path for r in node.records], self)
         dlg.show()
         return dlg
@@ -710,7 +744,10 @@ class DatasetWindow(ThemedWindow):
             return None
         if path is None:
             node = self.selected_node()
-            stem = "all_files" if node is None or node.key is None else f"{node.key}_{ds.fmt_value(node.value)}"
+            if len(self.selected_nodes()) > 1:
+                stem = "selected_groups"
+            else:
+                stem = "all_files" if node is None or node.key is None else f"{node.key}_{ds.fmt_value(node.value)}"
             stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "files"
             suggestion = os.path.join(self._last_dir, f"{stem}.txt")
             path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save file list", suggestion, "Text (*.txt);;All files (*)")
@@ -737,6 +774,9 @@ class DatasetWindow(ThemedWindow):
         self.clear_btn.setEnabled(have and not busy)
         self.parser_btn.setEnabled(sel and not busy)
         self.builder_btn.setEnabled(sel and not busy)
+        what = self._groups_word()
+        self.parser_btn.setText(f"Send {what} to Recipe Parser")
+        self.builder_btn.setText(f"Send {what} to Recipe Builder")
         self.copy_btn.setEnabled(have)
         self.save_btn.setEnabled(sel)
         self.paths_btn.setEnabled(sel)

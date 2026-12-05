@@ -85,6 +85,7 @@ class ToolWindows:
         def factory():
             w = ConsoleWindow()
             w.builder_handler = lambda recipe: self.open_builder().load_recipe(recipe)
+            w.inputs_handler = lambda paths, outdir: self.open_builder().start_with_inputs(paths, outdir)
             return w
         return self._show("console", factory)
 

@@ -112,3 +112,55 @@ def test_parse_google_args_handles_continuations():
     assert args["thresh"] == ("float", "a threshold that continues here. Default: 1.0")
     assert args["name"] == ("", "no type given")
     assert returns.startswith("corgidrp.data.Dataset")
+
+
+def _kw_target(a, b=2, *, c=None, d="x", **more):
+    """Target.
+
+    Args:
+        a (int): first
+        b (int): second
+        c (str, optional): third
+        d (str): fourth
+    """
+
+
+def _kw_caller(x, **opts):
+    """Caller.
+
+    Args:
+        x: data
+        opts: passed to _kw_target. 'c' defaults to 'z'; also 'b'.
+    """
+    return _kw_target(x, d="y", **opts)
+
+
+def test_forwarded_kwargs_follow_the_call():
+    from corgidrp_gui.core.steps import MISSING, forwarded_kwargs
+    targets, args = forwarded_kwargs(_kw_caller, "opts")
+    assert targets == [f"{__name__}._kw_target"]
+    # a is passed positionally and d explicitly: neither can come through **opts
+    assert [(a.name, a.default) for a in args] == [("b", 2), ("c", None)]
+    assert args[1].type_str == "str, optional" and args[1].description == "third"
+    assert forwarded_kwargs(_kw_target, "nope") == ([], [])
+    assert MISSING is not None
+
+
+def test_psf_subtraction_kwargs_go_to_pyklip(catalog):
+    info = catalog.get("do_psf_subtraction")
+    assert info.accepts_var_kwargs and info.var_kwargs_name == "klip_kwargs"
+    assert any(t.endswith("klip_dataset") for t in info.var_kwargs_targets)
+    names = [a.name for a in info.extra_keyword_suggestions()]
+    # what corgidrp's docstring talks about comes first, then the rest of klip_dataset's arguments
+    assert names[:3] == ["mode", "annuli", "annuli_spacing"] and "numbasis" in names and "minrot" in names
+    assert not {"input_dataset", "outdir", "ct_calibration"} & set(names)
+    name, doc = info.var_kwargs_doc()
+    assert name == "klip_kwargs" and "pyKLIP" in doc
+
+
+def test_kwargs_suggestions_from_docstring_alone(catalog):
+    """Catalogs cached before the targets were recorded still offer the names the docstring quotes."""
+    import dataclasses
+    info = dataclasses.replace(catalog.get("do_psf_subtraction"), var_kwargs_targets=[], var_kwargs_args=[])
+    names = [a.name for a in info.extra_keyword_suggestions()]
+    assert names == ["mode", "annuli", "annuli_spacing", "subsections", "movement", "numbasis", "time_collapse"]

@@ -608,3 +608,118 @@ class TemplateChooserDialog(QtWidgets.QDialog):
         if not lines:
             lines.append("(no steps)")
         self.preview.setPlainText("\n".join(lines))
+
+
+class AddKeywordDialog(QtWidgets.QDialog):
+    """Add a keyword a step takes through ``**kwargs`` (e.g. pyKLIP options for do_psf_subtraction).
+
+    The name box offers what the catalog knows the keywords are forwarded to, but any name is allowed.
+    """
+
+    def __init__(self, info, existing: dict | None = None, parent=None):
+        super().__init__(parent)
+        from ..core.steps import MISSING
+        from ..core.values import format_value
+        self._info = info
+        self._missing = MISSING
+        self._fmt = format_value
+        self._existing = dict(existing or {})
+        self._named = {a.name for a in info.args} | {c.param for c in info.calibs} | {info.dataset_param}
+        self.suggestions = {a.name: a for a in info.extra_keyword_suggestions()}
+        var_name, var_doc = info.var_kwargs_doc()
+        self.setWindowTitle(f"Add keyword to {info.name}")
+        self.resize(620, 440)
+        lay = QtWidgets.QVBoxLayout(self)
+        head = f"<b>{info.name}</b> passes extra keywords on through <b>**{var_name or 'kwargs'}</b>"
+        if info.var_kwargs_targets:
+            head += " to <i>" + ", then ".join(info.var_kwargs_targets) + "</i>"
+        top = QtWidgets.QLabel(head + ".")
+        top.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        top.setWordWrap(True)
+        lay.addWidget(top)
+        if var_doc:
+            doc = QtWidgets.QLabel(var_doc)
+            doc.setWordWrap(True)
+            doc.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+            lay.addWidget(doc)
+        form = QtWidgets.QFormLayout()
+        self.name_combo = QtWidgets.QComboBox()
+        self.name_combo.setEditable(True)
+        self.name_combo.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.NoInsert)
+        self.name_combo.addItems(list(self.suggestions))
+        for i, a in enumerate(self.suggestions.values()):
+            self.name_combo.setItemData(i, a.description, QtCore.Qt.ItemDataRole.ToolTipRole)
+        self.name_combo.setCurrentIndex(-1)
+        self.name_combo.lineEdit().setPlaceholderText("keyword name (pick or type)")
+        self.name_combo.currentTextChanged.connect(self._update)
+        self.value_edit = QtWidgets.QLineEdit()
+        self.value_edit.setPlaceholderText("value, as in a recipe: 3, [1, 4, 8], \"RDI\", True, None …")
+        self.value_edit.textChanged.connect(self._update)
+        form.addRow("Keyword", self.name_combo)
+        form.addRow("Value", self.value_edit)
+        lay.addLayout(form)
+        self.hint = QtWidgets.QLabel("")
+        self.hint.setWordWrap(True)
+        self.hint.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(self.hint, 1)
+        self.status = QtWidgets.QLabel("")
+        self.status.setProperty("chip", "dim")
+        lay.addWidget(self.status)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
+                                        | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        self.ok_btn = bb.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        self.ok_btn.setText("Add")
+        lay.addWidget(bb)
+        self._update()
+
+    def name(self) -> str:
+        return self.name_combo.currentText().strip()
+
+    def text(self) -> str:
+        return self.value_edit.text()
+
+    def set_values(self, name: str, text: str):
+        self.name_combo.setCurrentText(name)
+        self.value_edit.setText(text)
+
+    def problem(self) -> str:
+        """Why the current input cannot be added ('' when it can)."""
+        name = self.name()
+        if not name:
+            return "Pick or type a keyword name."
+        if not name.isidentifier():
+            return f"'{name}' is not a valid Python keyword name."
+        if name in self._named:
+            return f"'{name}' is a named argument of {self._info.name}: set it in its own row."
+        if not self.text().strip():
+            return "Enter a value."
+        return ""
+
+    def _update(self, *_):
+        name = self.name()
+        a = self.suggestions.get(name)
+        lines = []
+        if a is not None:
+            lines.append(f"<b>{a.name}</b>" + (f" <i>({a.type_str})</i>" if a.type_str else ""))
+            if a.default is not self._missing:
+                lines.append(f"Default where it is received: <tt>{self._fmt(a.default)}</tt>"
+                             " (the step's own description above may set a different one)")
+            if a.description:
+                lines.append(a.description)
+        elif name:
+            lines.append(f"<b>{name}</b> is not in the catalog's list; it is passed on as typed.")
+        if name in self._existing:
+            lines.append(f"Already set in this step to <tt>{self._fmt(self._existing[name])}</tt>; adding replaces it.")
+        self.hint.setText("<br>".join(lines))
+        msg = self.problem()
+        self.status.setText(msg)
+        self.status.setVisible(bool(msg))
+        self.ok_btn.setEnabled(not msg)
+
+    def accept(self):
+        if self.problem():
+            return
+        super().accept()

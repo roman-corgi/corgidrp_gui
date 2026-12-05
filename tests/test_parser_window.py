@@ -384,6 +384,20 @@ def test_dataset_window(app, mock_l1_files, tmp_path):
     win.parser_handler = sent.append
     win.send_selected_to_parser()
     assert sorted(sent[0]) == sorted(mock_l1_files)
+    # several groups at once (Ctrl-click): sent together, each file once even with the parent selected too
+    win.add_grouping_key("FILENAME", first=True)
+    a, b = win.tree.topLevelItem(0).child(0), win.tree.topLevelItem(0).child(1)
+    win.tree.setCurrentItem(a)
+    b.setSelected(True)
+    assert len(win.selected_nodes()) == 2 and win.parser_btn.text() == "Send 2 groups to Recipe Parser"
+    win.send_selected_to_parser()
+    assert sorted(sent[-1]) == sorted(mock_l1_files) and "from 2 groups" in win.statusBar().currentMessage()
+    win.tree.topLevelItem(0).setSelected(True)
+    assert sorted(win.selected_paths()) == sorted(mock_l1_files)
+    win.tree.setCurrentItem(a)
+    assert win.selected_paths() == [r.path for r in win.selected_node().records] and win.parser_btn.text().startswith("Send group")
+    win.remove_grouping_key("FILENAME")
+    win.tree.setCurrentItem(win.tree.topLevelItem(0))
     # double-clicking a group lists its files, without expanding/collapsing it
     from qtpy import QtWidgets
     item = win.tree.topLevelItem(0)

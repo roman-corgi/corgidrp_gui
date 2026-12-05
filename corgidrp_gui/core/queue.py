@@ -15,6 +15,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import IO
 
 from .progress import ProgressParser
 from .queue_items import QueueRequest
@@ -46,6 +47,7 @@ class RecipeJob:
     chain_index: int
     chain_length: int
     depends_on: str | None = None          # job id whose outputs become our inputs
+    input_set: str = ""                    # shared by the split parts of one input list (empty: its chain alone)
     source: str = "parser"
     status: str = "waiting"
     created: float = field(default_factory=time.time)
@@ -59,6 +61,7 @@ class RecipeJob:
     parser: ProgressParser = field(default_factory=ProgressParser, repr=False)
     log: list[str] = field(default_factory=list, repr=False)
     max_log_lines: int = 5000
+    _log_file: IO[str] | None = field(default=None, repr=False, compare=False)
 
     # -- derived ------------------------------------------------------------
     @property
@@ -68,6 +71,15 @@ class RecipeJob:
     @property
     def n_inputs(self) -> int:
         return len(self.recipe.inputs)
+
+    @property
+    def set_id(self) -> str:
+        """What groups this job with the other split parts of its input list."""
+        return self.input_set or self.chain_id
+
+    @property
+    def is_last_in_chain(self) -> bool:
+        return self.chain_index >= self.chain_length - 1
 
     @property
     def is_chained(self) -> bool:
@@ -88,27 +100,75 @@ class RecipeJob:
         return self.status in ("waiting", "running")
 
     def progress_text(self) -> str:
+        """Step i/n of the current pass, with the chunk c/k when the recipe processes in chunks."""
         p = self.parser
         total = p.total_steps or len(self.recipe.steps)
         if self.status == "waiting":
             return "—"
-        done = len([s for s in p.steps if s.ended is not None])
+        k = p.n_chunks
+        chunk = f" · chunk {{}}/{k}" if k > 1 else ""
         if self.status == "done":
-            return f"{total}/{total}"
+            return f"{total}/{total}" + chunk.format(k)
         if self.status == "running":
             cur = p.current_step
-            return f"{cur.index}/{cur.total}" if cur else f"0/{total}"
-        return f"{done}/{total}"
+            return (f"{cur.index}/{cur.total}" if cur else f"0/{total}") + chunk.format(cur.chunk if cur else max(p.chunk, 1))
+        done = len([s for s in p.chunk_steps() if s.ended is not None])
+        return f"{done}/{total}" + chunk.format(max(p.chunk, 1))
+
+    @property
+    def log_path(self) -> str:
+        """The run's full log, next to its recipe JSON in the queue folder; kept after the job leaves the queue."""
+        return os.path.splitext(self.recipe_path)[0] + ".log"
 
     def append_log(self, line: str):
         self.log.append(line)
         if len(self.log) > self.max_log_lines:
             del self.log[: len(self.log) - self.max_log_lines]
+        if self._log_file is not None:
+            try:
+                self._log_file.write(line + "\n")
+                self._log_file.flush()
+            except OSError:
+                self.close_log_file()
+
+    def open_log_file(self, header: list[str] = ()):
+        """Start a fresh log file for this run (a re-run overwrites the last one)."""
+        self.close_log_file()
+        try:
+            self._log_file = open(self.log_path, "w", encoding="utf-8")
+        except OSError:
+            self._log_file = None
+            return
+        for line in header:
+            self.append_log(line)
+
+    def close_log_file(self, footer: list[str] = ()):
+        if self._log_file is None:
+            return
+        for line in footer:
+            self.append_log(line)
+        try:
+            self._log_file.close()
+        except OSError:
+            pass
+        self._log_file = None
+
+    def saved_log(self) -> list[str]:
+        """The last ``max_log_lines`` lines of the log file ([] when there is none)."""
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return []
+        return lines[-self.max_log_lines:]
 
     def step_states(self) -> list[tuple[str, str, float | None]]:
         """(step name, done|running|pending|skipped, elapsed) per recipe step, for the step strip."""
         names = self.recipe.step_names
-        timings = {s.index - 1: s for s in self.parser.steps}
+        # only the current chunk decides done/running/pending (every chunk runs every step again);
+        # the time shown is summed over all chunks so far
+        timings = {s.index - 1: s for s in self.parser.chunk_steps()}
+        totals = self.parser.step_elapsed()
         out = []
         cur = self.parser.current_step.index - 1 if self.parser.current_step else None
         for i, n in enumerate(names):
@@ -117,12 +177,14 @@ class RecipeJob:
                 out.append((n, "skipped", None))
                 continue
             t = timings.get(i)
-            if t is not None and (t.ended is not None or self.status in ("done",)):
-                out.append((n, "done", t.elapsed))
+            if t is None and self.status == "done" and totals.get(i + 1) is not None:
+                out.append((n, "done", totals[i + 1]))
+            elif t is not None and (t.ended is not None or self.status in ("done",)):
+                out.append((n, "done", totals.get(i + 1, t.elapsed)))
             elif t is not None and self.status == "running" and i == cur:
-                out.append((n, "running", t.elapsed))
+                out.append((n, "running", totals.get(i + 1, t.elapsed)))
             elif t is not None and self.status in ("failed", "aborted"):
-                out.append((n, "failed", t.elapsed))
+                out.append((n, "failed", totals.get(i + 1, t.elapsed)))
             else:
                 out.append((n, "pending", None))
         return out
@@ -142,10 +204,11 @@ class RecipeJob:
         return {
             "id": self.id, "name": self.name, "recipe_path": self.recipe_path, "outputdir": self.outputdir,
             "chain_id": self.chain_id, "chain_index": self.chain_index, "chain_length": self.chain_length,
-            "depends_on": self.depends_on, "source": self.source, "status": self.status,
+            "depends_on": self.depends_on, "input_set": self.input_set, "source": self.source, "status": self.status,
             "created": self.created, "started": self.started, "ended": self.ended,
             "returncode": self.returncode, "outputs": self.outputs, "inputs_from": self.inputs_from,
             "message": self.message, "n_inputs": self.n_inputs, "n_steps": len(self.recipe.steps),
+            "log_path": self.log_path,
         }
 
 
@@ -169,8 +232,11 @@ class JobQueue:
         """Write each recipe to the queue folder and create its job(s)."""
         added = []
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-        for chain in req.chains:
+        labels = req.input_sets if req.input_sets and len(req.input_sets) == len(req.chains) else None
+        set_ids: dict[str, str] = {}
+        for c, chain in enumerate(req.chains):
             chain_id = uuid.uuid4().hex[:8]
+            input_set = set_ids.setdefault(str(labels[c]), uuid.uuid4().hex[:8]) if labels else ""
             prev: RecipeJob | None = None
             for k, recipe in enumerate(chain):
                 r = recipe.copy()
@@ -181,7 +247,7 @@ class JobQueue:
                 r.save(path)
                 job = RecipeJob(id=job_id, recipe=r, recipe_path=path, outputdir=r.outputdir or req.outputdir,
                                 chain_id=chain_id, chain_index=k, chain_length=len(chain),
-                                depends_on=prev.id if prev else None, source=req.source)
+                                depends_on=prev.id if prev else None, input_set=input_set, source=req.source)
                 if req.cpgs_xml:
                     job.message = f"CPGS XML: {req.cpgs_xml}"
                 self.jobs.append(job)
@@ -237,6 +303,12 @@ class JobQueue:
         job.ended = None
         job.parser = ProgressParser()
         job.log = []
+        job.open_log_file([f"# {job.name}  job {job.id}",
+                           f"# started {_dt.datetime.fromtimestamp(job.started).isoformat(timespec='seconds')}",
+                           f"# recipe: {job.recipe_path}",
+                           f"# outputdir: {job.outputdir}",
+                           f"# inputs: {job.n_inputs}" + (f" (from {job.inputs_from})" if job.inputs_from else ""),
+                           ""])
         self._emit("started", job)
         return job
 
@@ -255,7 +327,19 @@ class JobQueue:
             job.status = "failed"
             fail = p.failing_step()
             err = p.errors[-1] if p.errors else f"exit code {returncode}"
-            job.message = (f"step {fail.index}/{fail.total} {fail.name}: " if fail else "") + err
+            where = ""
+            if fail:
+                where = f"step {fail.index}/{fail.total} {fail.name}"
+                if p.chunked:
+                    where += f" (chunk {fail.chunk}/{p.n_chunks})"
+                where += ": "
+            job.message = where + err
+        footer = ["", f"# {job.status} (exit code {returncode}): {job.message}",
+                  f"# ended {_dt.datetime.fromtimestamp(job.ended).isoformat(timespec='seconds')}"]
+        tb = p.traceback_text()
+        if tb and tb not in "\n".join(job.log):
+            footer[1:1] = [tb]
+        job.close_log_file(footer)
         if job.status != "done":
             self._skip_dependents(job)
         self._emit("finished", job)
@@ -268,6 +352,35 @@ class JobQueue:
                 self._emit("finished", j)
                 self._skip_dependents(j)
 
+    def split_siblings(self, job: RecipeJob) -> list[RecipeJob]:
+        """``job`` and the jobs at the same place in the other split parts of its input list, in queue order.
+
+        For the last recipe of a chain that is the last recipe of every chain of the set (the final products);
+        for an earlier one, the recipes at the same position in each chain.
+        """
+        sid = job.set_id
+        out = []
+        for j in self.jobs:
+            if j.set_id != sid:
+                continue
+            same = j.is_last_in_chain if job.is_last_in_chain else j.chain_index == job.chain_index
+            if same:
+                out.append(j)
+        return out
+
+    def set_outputs(self, job: RecipeJob) -> tuple[list[str], list[RecipeJob]]:
+        """Output paths of ``job`` and its split siblings (absolute, in queue order, no duplicates),
+        and the siblings themselves."""
+        sibs = self.split_siblings(job)
+        seen, paths = set(), []
+        for j in sibs:
+            for p in j.outputs:
+                p = p if os.path.isabs(p) else os.path.join(j.outputdir, p)
+                if p not in seen:
+                    seen.add(p)
+                    paths.append(p)
+        return paths, sibs
+
     # -- user actions ----------------------------------------------------------
     def requeue(self, job: RecipeJob) -> RecipeJob:
         """Put a finished job back at the end of the queue (same recipe file)."""
@@ -279,6 +392,7 @@ class JobQueue:
         job.outputs = []
         job.message = ""
         job.parser = ProgressParser()
+        job.close_log_file()
         job.log = []
         self.jobs.remove(job)
         self.jobs.append(job)
@@ -341,6 +455,7 @@ class JobQueue:
             job = RecipeJob(id=rec["id"], recipe=recipe, recipe_path=rec["recipe_path"], outputdir=rec.get("outputdir", ""),
                             chain_id=rec.get("chain_id", ""), chain_index=rec.get("chain_index", 0),
                             chain_length=rec.get("chain_length", 1), depends_on=rec.get("depends_on"),
+                            input_set=rec.get("input_set", ""),
                             source=rec.get("source", "parser"), status=rec.get("status", "waiting"),
                             created=rec.get("created", time.time()), started=rec.get("started"), ended=rec.get("ended"),
                             returncode=rec.get("returncode"), outputs=list(rec.get("outputs", [])),

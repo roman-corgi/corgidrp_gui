@@ -80,3 +80,76 @@ def test_step_states_and_progress(tmp_path):
     q.mark_finished(job, 0)
     assert [s[1] for s in job.step_states()] == ["done", "skipped", "done", "pending"]
     assert job.progress_text() == "4/4"
+
+
+def test_job_log_file_survives_removal_and_reload(tmp_path):
+    q = JobQueue(str(tmp_path))
+    job = q.add_request(QueueRequest(chains=[[_recipe("lg")]], outputdir=str(tmp_path)))[0]
+    assert job.log_path == job.recipe_path[:-len(".json")] + ".log"
+    q.prepare_launch(job)
+    for line in ("Walker step 1/2: prescan_biassub", "Traceback (most recent call last):", "  x",
+                 "ValueError: inhomogeneous shape"):
+        job.parser.feed(line, "stdout")
+        job.append_log(line)
+    q.mark_finished(job, 1)
+    text = open(job.log_path).read()
+    assert "# recipe: " + job.recipe_path in text and "ValueError: inhomogeneous shape" in text
+    assert "# failed (exit code 1): step 1/2 prescan_biassub" in text
+    assert job._log_file is None
+    q.save()
+    q.remove(job)
+    assert open(job.log_path).read() == text          # the file outlives the queue entry
+    q2 = JobQueue(str(tmp_path))
+    q2.load()
+    old = q2.get(job.id)
+    assert old.log == [] and "ValueError: inhomogeneous shape" in old.saved_log()
+    # a re-run starts a fresh file
+    q2.requeue(old)
+    q2.prepare_launch(old)
+    q2.mark_finished(old, 0)
+    assert "inhomogeneous" not in open(old.log_path).read()
+
+
+def test_chunked_job_progress_and_failure(tmp_path):
+    q = JobQueue(str(tmp_path))
+    job = q.add_request(QueueRequest(chains=[[_recipe("ch", [f"f{i}.fits" for i in range(450)])]],
+                                     outputdir=str(tmp_path)))[0]
+    q.prepare_launch(job)
+    head = "corgidrp_gui recipe: name=ch steps=2 inputs=450 outputdir=/out\n"
+    chunk = ("Executing recipe: ch\nnumber of frames:  200\nProcessing frames in chunks of 200 frames\n"
+             "Walker step 1/2: prescan_biassub\nWalker step 2/2: save\n")
+    job.parser.feed_text(head + chunk + "Executing recipe: ch\nnumber of frames:  200\n"
+                         "Processing frames in chunks of 200 frames\nWalker step 1/2: prescan_biassub\n")
+    assert job.progress_text() == "1/2 · chunk 2/3"
+    # chunk 2: step 1 running, step 2 pending again (it ran in chunk 1 only)
+    assert [st for _n, st, _e in job.step_states()] == ["running", "pending"]
+    job.parser.feed_text("Traceback (most recent call last):\n  x\nMemoryError: out of memory\n")
+    q.mark_finished(job, 1)
+    assert job.status == "failed" and job.message.startswith("step 1/2 prescan_biassub (chunk 2/3): MemoryError")
+    assert job.progress_text() == "1/2 · chunk 2/3"
+
+
+def test_split_parts_share_outputs(tmp_path):
+    q = JobQueue(str(tmp_path))
+    out = str(tmp_path / "out")
+    # two parts split from one input list (each a 2-recipe chain), plus an unrelated recipe
+    jobs = q.add_request(QueueRequest(
+        chains=[[_recipe("p1a"), _recipe("p1b")], [_recipe("p2a"), _recipe("p2b")], [_recipe("other")]],
+        outputdir=out, input_sets=["g", "g", "h"]))
+    p1a, p1b, p2a, p2b, other = jobs
+    for j, files in ((p1a, ["a1.fits"]), (p1b, ["b1.fits", "/abs/b1x.fits"]), (p2a, ["a2.fits"]),
+                     (p2b, ["b2.fits"]), (other, ["o.fits"])):
+        j.status, j.outputs = "done", files
+    paths, sibs = q.set_outputs(p1b)
+    assert sibs == [p1b, p2b]                                 # last recipe of each chain: the final products
+    assert paths == [f"{out}/b1.fits", "/abs/b1x.fits", f"{out}/b2.fits"]
+    assert q.split_siblings(p2a) == [p1a, p2a]                # earlier in the chain: the same position
+    assert q.split_siblings(other) == [other]
+    # without input_sets every chain stands alone
+    solo = q.add_request(QueueRequest(chains=[[_recipe("x")], [_recipe("y")]], outputdir=out))
+    assert q.split_siblings(solo[0]) == [solo[0]]
+    # the grouping survives a restart
+    q.save()
+    q2 = JobQueue(str(tmp_path))
+    q2.load()
+    assert [j.name for j in q2.split_siblings(q2.get(p1b.id))] == ["p1b", "p2b"]

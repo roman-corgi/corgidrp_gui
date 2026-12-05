@@ -144,15 +144,32 @@ class TileButton(QtWidgets.QPushButton):
     def apply_theme_text(self, theme) -> None:
         pad = theme.density.padding
         self.layout().setContentsMargins(pad + 6, pad, pad + 6, pad)
-        self.setMinimumHeight(theme.density.row_height + 2 * pad + 8)
+        # a floor only: the labels' own height wins when it is larger (see _fit_minimum)
+        self._min_h = theme.density.row_height + 2 * pad + 8
         self._hint_h = 2 * theme.density.row_height + 2 * pad
+        self._fit_minimum()
+
+    def _fit_minimum(self) -> None:
+        # The stylesheet's QPushButton min-height becomes a hard widget minimum that ignores
+        # the two labels inside, so the window could squeeze the title onto the subtitle.
+        # Re-assert the real minimum whenever the style, fonts or label sizes change.
+        h = self.minimumSizeHint().height()
+        if self.minimumHeight() != h:
+            self.setMinimumHeight(h)
         self.updateGeometry()
+
+    def event(self, ev):
+        result = super().event(ev)
+        if ev.type() in (QtCore.QEvent.Type.Polish, QtCore.QEvent.Type.StyleChange,
+                         QtCore.QEvent.Type.FontChange, QtCore.QEvent.Type.LayoutRequest):
+            self._fit_minimum()
+        return result
 
     def sizeHint(self):
         return self.layout().sizeHint().expandedTo(QtCore.QSize(180, self._hint_h))
 
     def minimumSizeHint(self):
-        return self.layout().minimumSize()
+        return self.layout().minimumSize().expandedTo(QtCore.QSize(0, self._min_h))
 
 
 class ElidedLabel(QtWidgets.QLabel):

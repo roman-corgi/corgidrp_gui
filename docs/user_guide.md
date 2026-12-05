@@ -47,6 +47,15 @@ need a rebuild before they appear in the Builder's template lists.
 
 Closing the Launcher closes the application.
 
+### Window menu
+
+Every window has a **Window** menu (in the top menu bar on macOS, in the window's own menu bar on
+Linux and Windows). It lists the open corgidrp GUI windows in the order they were opened, with a
+check by the one you are in; choose one, or press Ctrl+1 … Ctrl+9 (⌘1 … ⌘9 on macOS), to bring
+it to the front. Minimized windows stay in the list and are restored when chosen. The menu also has
+*Minimize* (Ctrl+M / ⌘M), *Zoom* (*Maximize* on Linux and Windows) and *Bring All to Front*.
+corgicam runs as a separate program, so its windows are not listed.
+
 ### corgicam viewer
 
 The last tile starts **corgicam**, the FITS viewer for corgidrp products (DS9/gpitv habits, corgidrp
@@ -137,10 +146,18 @@ chooser in the Builder still opens in the folder of the newest CalDB entry of th
 ![Recipe Builder](screenshots/roman_builder.png)
 
 **Starting from a template.** A new Builder opens with an empty recipe. Click *Start from
-template…* (next to the Template label, or Ctrl+T) for a searchable list of every shipped and
+template…* (under the Template label, or Ctrl+T) for a searchable list of every shipped and
 user template with its starting level, step count and a preview of its steps; the filter
 matches template names, levels and step names. *File → New from template* lists the same
 templates as a menu. Either replaces the current recipe, after asking if it has unsaved edits.
+
+**Starting from a recipe file.** *Start from recipe file…* (next to *Start from template…*, or
+Ctrl+Shift+O) uses any recipe JSON, such as one from a colleague, an earlier run or a template
+file kept elsewhere, as the starting point. Its name, steps, keywords, calibrations and drpconfig
+replace the current recipe, and the Template label shows the file's name, so *Reset to template*
+returns to it. Input files and the output directory you already set are kept; the file's own are
+used only when none are set. The file is never overwritten: *Save recipe…* asks for a new name.
+*File → Open recipe…* (Ctrl+O) instead opens a recipe exactly as saved, inputs and all.
 
 **Step catalog** (left). Every step function grouped by pipeline stage, plus the walker's
 `save` instruction. The search box matches step names, argument names and docstring text.
@@ -168,6 +185,15 @@ docstring on request.
   parsed as JSON first, then as Python literals, else kept as strings. Descriptions are
   often longer than the column: double-click one (or any column except *Value*) to read
   it in full in a pop-out window, together with the type, default and current value.
+- *Add keyword…* (for steps that take `**kwargs`, such as `do_psf_subtraction`): adds a keyword
+  the step passes on rather than one of its own arguments. The dialog shows the step's
+  description of those keywords and offers the arguments of the function they are passed to,
+  found when the step catalog is built (for `do_psf_subtraction`, pyKLIP's `klip_dataset`:
+  `numbasis`, `annuli`, `mode`, `minrot`, …, the ones corgidrp's docstring mentions first).
+  Any other name can be typed. Values are parsed as above. Added keywords appear as extra rows
+  marked *passed through **klip_kwargs → klip_dataset*, with that function's default; an
+  empty value or *Reset argument* removes one. A step catalog built before this version offers
+  only the names quoted in the docstring until it is rebuilt (*Tools → Rebuild step catalog*).
 - *Calibrations*: one row per slot. The type combo lists what templates and docstrings allow
   for that slot; the spec combo chooses `AUTOMATIC` (the CalDB picks), `AUTOMATIC, OPTIONAL`
   (the step runs without it if none matches), `None`, or **Choose file…**, which opens the
@@ -207,6 +233,11 @@ runs on the outputs of recipe 1) depend on each other; if one fails, the rest of
 marked *skipped*. The queue is saved to `~/.corgidrp_gui/queue` after every change and restored
 when the console reopens.
 
+Each run's full output (the command, every line the runner printed, the traceback and the final
+status) is written to `<job id>_<recipe name>.log` next to its recipe JSON in that folder. The file
+stays after the job is removed from the queue or the console is closed, so a failure can be read
+later; **Details** shows its path. Re-running a job overwrites its log.
+
 Each job runs in its own process:
 
     python -u -m corgidrp_gui.runner <recipe>.json [--inputs-from <list>]
@@ -216,6 +247,12 @@ terminal, with `--pdb` for a post-mortem. Progress is read from the walker's own
 output (`Walker step 3/6: detect_cosmic_rays`), so the step strip, the elapsed time per step and
 the failing step are whatever the walker printed. Stdout and stderr are merged to keep
 tracebacks in order.
+
+A recipe with `process_in_chunks` (set by corgidrp templates such as `l1_to_l2a_basic`) runs its whole
+step list once per chunk of `chunk_size` files (200 by default, from `corgidrp.cfg`). The
+progress bar then covers every chunk, the current-step line reads *Chunk 2 of 4 · Step 3 of 6*,
+the queue's Progress column shows `3/6 · chunk 2/4`, and the step strip shows the current
+chunk with each step's time summed over the chunks so far. A failure names its chunk.
 
 Controls: *Pause queue* (running recipes continue), *Abort* (SIGTERM, then SIGKILL after four
 seconds), *Re-queue* (also revives skipped dependents), ▲ ▼ to reorder waiting jobs, *Remove*,
@@ -240,6 +277,12 @@ split and match frames by. Other presets group by visit, target and roll, detect
 Type any header keywords into the field to make your own; `PROCESSING` groups by the chain of
 recipes the files went through (RECIPE, RECIPE2, ...).
 
+`PA_APER` (the roll angle) is grouped with a tolerance: angles less than 1° from the next one
+form one group, shown as a range (`PA_APER = 14 – 14.8 (3 values within 1° of each other)`),
+so small pointing jitter within a roll does not split it. Angles meeting across 360°/0° count
+as close. Every other keyword groups by exact value; the tolerance lives in
+`core/dataset.py` (`GROUP_TOLERANCE`).
+
 With *Fold levels where all files agree* (on by default) a keyword with only one value in a
 group adds no level; it shows under *Same for all* instead, so the tree branches only where
 the files actually differ. *Varies within* names the corgidrp-relevant keywords that still
@@ -252,10 +295,12 @@ keyword. Switch to *Every keyword that varies* to scan all header keywords; time
 other per-file values are summarised as a range. Double-click a keyword to add it to the
 grouping, or right-click to put it first or remove it.
 
-**Files** (bottom right) lists the selected group's files. *Send group to Recipe Parser*
-loads them into the Parser; *Copy summary* puts a plain-text summary (totals, the tree, what
-varies and what is the same everywhere) on the clipboard; *Save file list…* and *Copy paths*
-export the selected group. From the Parser, *File › Dataset summary of these files* (Ctrl+I)
+**Files** (bottom right) lists the selected group's files. Ctrl- or Shift-click selects
+several groups: the keyword and file panes follow the last one clicked, and the buttons act on
+all of them together (a file in two selected groups is sent once). *Send group to Recipe
+Parser* (*Send 3 groups…* with several) loads their files into the Parser; *Copy summary* puts
+a plain-text summary (totals, the tree, what varies and what is the same everywhere) on the
+clipboard; *Save file list…*, *Copy paths* and *Open in corgicam* use the selected groups. From the Parser, *File › Dataset summary of these files* (Ctrl+I)
 opens the summary of what is loaded there.
 
 ## Calibration DB
@@ -314,7 +359,7 @@ next start. See `docs/developing.md` for the sections and what each axis control
 | What | Where |
 |---|---|
 | step catalog cache | `~/.corgidrp_gui/step_catalog.json` |
-| queued recipe files and queue state | `~/.corgidrp_gui/queue/` |
+| queued recipe files, queue state and per-run logs (`*.log`) | `~/.corgidrp_gui/queue/` |
 | custom themes | `~/.corgidrp_gui/themes/*.toml` |
 | window geometry, theme choice, last folders | Qt settings (`corgidrp_gui` organization) |
 | corgidrp config, CalDB, user templates | `~/.corgidrp/` (corgidrp's own) |

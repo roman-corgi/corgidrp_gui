@@ -9,9 +9,16 @@ corgidrp's walker prints, among other things::
 
 and the runner (``corgidrp_gui.runner``) adds its own marker lines prefixed
 with ``corgidrp_gui ``. Everything else is passed through as log text.
+
+With ``process_in_chunks`` the walker runs the whole step list once per chunk of
+``chunk_size`` input files, printing ``Executing recipe:`` and ``Walker step 1/n``
+… ``n/n`` again for each chunk (the "chunks of" line appears only when there is
+more than one). The parser numbers the chunks and works out how many there will
+be from the runner's ``inputs=`` count, so progress covers the whole run.
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -50,6 +57,7 @@ class StepTiming:
     name: str
     started: float
     ended: float | None = None
+    chunk: int = 1                  # 1-based chunk of input files this step ran on
 
     @property
     def elapsed(self) -> float:
@@ -68,7 +76,11 @@ class ProgressParser:
     def __init__(self, clock=time.monotonic):
         self._clock = clock
         self.recipe_name: str | None = None
-        self.n_frames: int | None = None
+        self.n_frames: int | None = None        # frames in the current chunk (all of them when not chunked)
+        self.frames_read: int = 0               # summed over chunks
+        self.n_inputs: int | None = None        # from the runner's recipe marker
+        self.chunk_size: int | None = None      # from "Processing frames in chunks of N frames"
+        self.chunk: int = 0                     # current chunk, 1-based (0 before the walker starts)
         self.total_steps: int | None = None
         self.current_step: StepTiming | None = None
         self.steps: list[StepTiming] = []
@@ -94,11 +106,52 @@ class ProgressParser:
         return out
 
     @property
+    def n_chunks(self) -> int:
+        """How many times the walker runs the step list (1 unless the recipe processes in chunks)."""
+        expected = 1
+        if self.chunk_size and self.n_inputs:
+            expected = math.ceil(self.n_inputs / self.chunk_size)
+        return max(expected, self.chunk, 1)
+
+    @property
+    def chunked(self) -> bool:
+        return self.n_chunks > 1
+
+    @property
+    def total_step_runs(self) -> int | None:
+        """Steps over the whole run: steps per pass × chunks."""
+        return self.total_steps * self.n_chunks if self.total_steps else None
+
+    @property
+    def steps_done(self) -> int:
+        return len([s for s in self.steps if s.ended is not None])
+
+    def chunk_steps(self, chunk: int | None = None) -> list[StepTiming]:
+        """Steps of one chunk (default: the current one)."""
+        c = max(self.chunk, 1) if chunk is None else chunk
+        return [s for s in self.steps if s.chunk == c]
+
+    def step_elapsed(self) -> dict[int, float]:
+        """Seconds per step index (1-based), summed over every chunk it has run in."""
+        out: dict[int, float] = {}
+        for s in self.steps:
+            out[s.index] = out.get(s.index, 0.0) + s.elapsed
+        return out
+
+    @property
     def fraction_done(self) -> float | None:
-        if not self.total_steps:
+        total = self.total_step_runs
+        if not total:
             return None
-        done = len([s for s in self.steps if s.ended is not None])
-        return min(1.0, done / self.total_steps)
+        return min(1.0, self.steps_done / total)
+
+    def position_text(self) -> str:
+        """``Step 3 of 6: name`` with ``Chunk 2 of 4 · `` in front when chunked ('' before the first step)."""
+        cur = self.current_step
+        if cur is None:
+            return ""
+        text = f"Step {cur.index} of {cur.total}: {cur.name}"
+        return f"Chunk {cur.chunk} of {self.n_chunks} · {text}" if self.chunked else text
 
     def traceback_text(self) -> str:
         return "\n".join(self._traceback_lines)
@@ -138,20 +191,27 @@ class ProgressParser:
         m = _RE["recipe_start"].match(s)
         if m:
             self.recipe_name = m.group("name")
-            return Event("recipe_start", line, {"name": self.recipe_name}, stream)
+            self._close_step(now)
+            self.chunk += 1                     # the walker prints this once per chunk
+            return Event("recipe_start", line, {"name": self.recipe_name, "chunk": self.chunk}, stream)
         m = _RE["n_frames"].match(s)
         if m:
             self.n_frames = int(m.group("n"))
-            return Event("n_frames", line, {"n": self.n_frames}, stream)
+            self.frames_read += self.n_frames
+            return Event("n_frames", line, {"n": self.n_frames, "chunk": self.chunk}, stream)
         m = _RE["step"].match(s)
         if m:
             self._close_step(now)
             i, n, name = int(m.group("i")), int(m.group("n")), m.group("name")
             self.total_steps = n
-            self.current_step = StepTiming(i, n, name, now)
+            self.current_step = StepTiming(i, n, name, now, chunk=max(self.chunk, 1))
             self.steps.append(self.current_step)
-            return Event("step", line, {"index": i, "total": n, "name": name}, stream)
-        if _RE["chunks"].match(s) or _RE["ram_heavy"].match(s):
+            return Event("step", line, {"index": i, "total": n, "name": name, "chunk": self.current_step.chunk}, stream)
+        m = _RE["chunks"].match(s)
+        if m:
+            self.chunk_size = int(m.group("n"))
+            return Event("log", line, {"mode": s, "chunk_size": self.chunk_size}, stream)
+        if _RE["ram_heavy"].match(s):
             return Event("log", line, {"mode": s}, stream)
         m = _RE["warning"].match(s)
         if m:
@@ -181,5 +241,7 @@ class ProgressParser:
                 self.total_steps = int(fields["steps"])
             if "name" in fields and self.recipe_name is None:
                 self.recipe_name = fields["name"]
+            if fields.get("inputs", "").isdigit():
+                self.n_inputs = int(fields["inputs"])
             return Event("runner", line, data, stream)
         return Event("runner", line, data, stream)

@@ -473,3 +473,85 @@ def test_automatic_keyword_is_a_trap(builder, mock_l1_files, tmp_path, monkeypat
     assert not any("must be set" in i.message for i in w.current_issues())
     w.undo()
     assert w.recipe.steps[row].keywords["outputdir"] == "AUTOMATIC"
+
+
+def test_start_from_recipe_file(builder, catalog, tmp_path, monkeypatch):
+    """An external recipe becomes the starting point; inputs and output folder already set are kept."""
+    from qtpy import QtWidgets
+    from corgidrp_gui.core.recipes import Recipe
+    ext = Recipe.from_dict(catalog.templates["l1_to_l2b.json"])
+    ext.name = "colleague_recipe"
+    ext.template = True
+    ext.inputs = ["/elsewhere/a.fits"]
+    ext.outputdir = "/elsewhere/out"
+    ext.steps[0].keywords = {**(ext.steps[0].keywords or {}), "custom": 7}
+    path = str(tmp_path / "colleague.json")
+    ext.save(path)
+
+    w = builder
+    mine = [str(tmp_path / "mine1.fits"), str(tmp_path / "mine2.fits")]
+    w.recipe.inputs = list(mine)
+    w.recipe.outputdir = str(tmp_path / "out")
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", lambda *a, **k: (path, ""))
+    w.start_recipe_btn.click()
+    r = w.recipe
+    assert r.name == "colleague_recipe" and not r.template and r.source_path is None
+    assert r.step_names == ext.step_names and r.steps[0].keywords["custom"] == 7
+    assert r.inputs == mine and r.outputdir == str(tmp_path / "out")
+    assert w.origin_label.fullText() == "colleague.json"
+    assert "kept your 2 input files and output folder" in w.statusBar().currentMessage()
+    # Reset to template goes back to the file's steps, still with my inputs
+    w.remove_selected()
+    w.reset_to_template()
+    assert w.recipe.step_names == ext.step_names and w.recipe.inputs == mine
+
+    # with nothing set yet, the file's own inputs and output folder come along
+    w._dirty = False
+    w.new_recipe()
+    assert w.start_from_recipe_file(path)
+    assert w.recipe.inputs == ["/elsewhere/a.fits"] and w.recipe.outputdir == "/elsewhere/out"
+    # an unreadable file warns and leaves the recipe alone
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a, **k: None)
+    assert not w.start_from_recipe_file(str(bad))
+    assert w.recipe.name == "colleague_recipe"
+
+
+def test_add_kwargs_keyword(builder, app):
+    from corgidrp_gui.ui.dialogs import AddKeywordDialog
+    w = builder
+    w.load_template("l3_to_l4.json")
+    row = _names(w).index("do_psf_subtraction")
+    w.steps_view.setCurrentIndex(w.steps_model.index(row))
+    assert w.add_kw_btn.isEnabled()
+    step, am = w.recipe.steps[row], w.args_model
+    # the dialog offers klip_dataset's arguments and refuses named arguments
+    dlg = AddKeywordDialog(am.info, step.keywords or {}, w)
+    assert "numbasis" in dlg.suggestions and "klip_dataset" in dlg.findChildren(type(w.step_title))[0].text()
+    dlg.set_values("outdir", "x")
+    assert "named argument" in dlg.problem() and not dlg.ok_btn.isEnabled()
+    dlg.set_values("2bad", "1")
+    assert "not a valid" in dlg.problem()
+    dlg.set_values("numbasis", "[1, 5, 10]")
+    assert dlg.problem() == "" and "Default where it is received" in dlg.hint.text()
+    dlg.close()
+    assert w.add_extra_keyword("numbasis", "[1, 5, 10]")
+    assert step.keywords["numbasis"] == [1, 5, 10]
+    r = next(i for i, s in enumerate(am.rows) if s.name == "numbasis")
+    assert am.is_extra(am.rows[r]) and "klip_kwargs → klip_dataset" in am.rows[r].description
+    assert w.args_view.currentIndex().row() == r and "numbasis" in w.recipe.to_dict()["steps"][row]["keywords"]
+    assert w.add_extra_keyword("mode", '"RDI"') and step.keywords["mode"] == "RDI"
+    assert not w.add_extra_keyword("outdir", "1")
+    # editing to empty removes it again (as does Reset argument)
+    am.setData(am.index(r, 1), "")
+    assert "numbasis" not in step.keywords and "numbasis" not in [s.name for s in am.rows]
+    r = next(i for i, s in enumerate(am.rows) if s.name == "mode")
+    am.reset_row(r)
+    assert "mode" not in (step.keywords or {}) and "mode" not in [s.name for s in am.rows]
+    # undo takes back the last addition
+    w.undo()
+    assert "mode" not in (w.recipe.steps[row].keywords or {}) and w.recipe.steps[row].keywords["numbasis"] == [1, 5, 10]
+    # steps without **kwargs: the button stays off
+    w.steps_view.setCurrentIndex(w.steps_model.index(_names(w).index("find_star")))
+    assert not w.add_kw_btn.isEnabled()

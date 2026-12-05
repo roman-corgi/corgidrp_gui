@@ -143,6 +143,12 @@ class StepInfo:
     args: list[ArgSpec]
     calibs: list[CalibSlot]
     accepts_var_kwargs: bool = False
+    #: the ``**name`` of the step's catch-all keyword parameter ("" when it has none)
+    var_kwargs_name: str = ""
+    #: functions the step hands ``**name`` to (``pyklip.fm.klip_dataset``), found in its source
+    var_kwargs_targets: list[str] = field(default_factory=list)
+    #: the arguments those functions take (defaults are theirs, not the step's)
+    var_kwargs_args: list[ArgSpec] = field(default_factory=list)
     returns: str = ""
     levels: tuple[str, ...] = ()               # input data levels seen in templates, most common first
     n_templates: int = 0
@@ -177,6 +183,102 @@ class StepInfo:
     def default_keywords(self) -> dict[str, Any]:
         """Keywords a new instance should carry: what templates usually set."""
         return dict(self.template_keywords)
+
+    # -- **kwargs ------------------------------------------------------------
+    def var_kwargs_doc(self) -> tuple[str, str]:
+        """``(name, description)`` of the ``**kwargs`` entry in the docstring (``("", "")`` without one)."""
+        if not self.accepts_var_kwargs:
+            return "", ""
+        doc, _s, _r = parse_google_args(self.description)
+        if self.var_kwargs_name and self.var_kwargs_name in doc:
+            return self.var_kwargs_name, doc[self.var_kwargs_name][1]
+        known = {a.name for a in self.args} | {c.param for c in self.calibs} | {self.dataset_param}
+        extra = [k for k in doc if k.lstrip("*") not in known]
+        pick = next((k for k in extra if "kwargs" in k), extra[0] if len(extra) == 1 else None)
+        return (pick.lstrip("*"), doc[pick][1]) if pick else (self.var_kwargs_name, "")
+
+    def extra_keyword_suggestions(self) -> list[ArgSpec]:
+        """Names worth offering for ``**kwargs``: the arguments of the functions it is forwarded to
+        (catalogs built since this was added), else the names quoted in its docstring entry."""
+        taken = {a.name for a in self.args} | {c.param for c in self.calibs} | {self.dataset_param}
+        _name, desc = self.var_kwargs_doc()
+        out, seen = [], set()
+        for m in re.finditer(r"'([A-Za-z_]\w*)'", desc):
+            name = m.group(1)
+            # "'annuli' defaults to 'constant'": a quoted word right after "defaults to" / "e.g." is a value
+            if re.search(r"(defaults? to|e\.g\.|default is)\s*$", desc[:m.start()], re.I) or name in taken or name in seen:
+                continue
+            seen.add(name)
+            out.append(ArgSpec(name, MISSING, "", f"mentioned in the {self.var_kwargs_name or 'kwargs'} description"))
+        if self.var_kwargs_args:
+            # the names the step's docstring talks about first, with the target's type and description
+            target = {a.name: a for a in self.var_kwargs_args if a.name not in taken}
+            out = [target.pop(a.name, a) for a in out] + list(target.values())
+        return out
+
+
+# --------------------------------------------------------------------------- #
+# where **kwargs go
+# --------------------------------------------------------------------------- #
+def _resolve(expr: str, func):
+    """The object ``expr`` (``fm.klip_dataset``) names inside ``func``'s module, or None."""
+    parts = expr.split(".")
+    g = getattr(func, "__globals__", {})
+    obj = g.get(parts[0])
+    if obj is None:
+        import builtins
+        obj = getattr(builtins, parts[0], None)
+    for p in parts[1:]:
+        obj = getattr(obj, p, None)
+    return obj if callable(obj) else None
+
+
+def forwarded_kwargs(func, var_name: str, depth: int = 0) -> tuple[list[str], list[ArgSpec]]:
+    """Follow ``**var_name`` through ``func``'s source to the functions it is passed to.
+
+    Returns ``(qualified names of those functions, their keyword arguments)``. Arguments the call
+    already passes explicitly are left out (passing them again would be an error). A target that
+    itself takes ``**kwargs`` and forwards them is followed one level further.
+    """
+    import ast
+    import textwrap
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    except (OSError, TypeError, SyntaxError):
+        return [], []
+    targets: list[str] = []
+    out: dict[str, ArgSpec] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not any(k.arg is None and isinstance(k.value, ast.Name) and k.value.id == var_name for k in node.keywords):
+            continue
+        try:
+            target = _resolve(ast.unparse(node.func), func)
+            sig = inspect.signature(target) if target is not None else None
+        except (TypeError, ValueError):
+            sig = None
+        if sig is None:
+            continue
+        mod = getattr(target, "__module__", "") or ""
+        targets.append(f"{mod}.{getattr(target, '__qualname__', getattr(target, '__name__', '?'))}".lstrip("."))
+        explicit = {k.arg for k in node.keywords if k.arg}
+        params = list(sig.parameters.values())
+        n_pos = len(node.args)
+        doc, _s, _r = parse_google_args(inspect.getdoc(target) or "")
+        for i, p in enumerate(params):
+            if p.kind == p.VAR_KEYWORD and depth < 1:
+                sub_t, sub_a = forwarded_kwargs(target, p.name, depth + 1)
+                targets += sub_t
+                for a in sub_a:
+                    out.setdefault(a.name, a)
+                continue
+            if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD, p.POSITIONAL_ONLY) or p.name in explicit or i < n_pos:
+                continue
+            type_str, desc = doc.get(p.name, ("", ""))
+            default = MISSING if p.default is inspect.Parameter.empty else p.default
+            out.setdefault(p.name, ArgSpec(p.name, default, type_str, desc))
+    return targets, list(out.values())
 
 
 # --------------------------------------------------------------------------- #
@@ -374,7 +476,9 @@ class StepCatalog:
         dataset_param = params[0].name if params else "input_dataset"
         rest = params[1:]
         positional = [p for p in rest if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-        accepts_var_kwargs = any(p.kind == p.VAR_KEYWORD for p in rest)
+        var_kw = next((p.name for p in rest if p.kind == p.VAR_KEYWORD), "")
+        accepts_var_kwargs = bool(var_kw)
+        targets, target_args = forwarded_kwargs(func, var_kw) if var_kw else ([], [])
 
         # which params are calibration slots?
         calib_params: dict[str, CalibSlot] = {}
@@ -412,7 +516,8 @@ class StepCatalog:
             description=inspect.getdoc(func) or "",
             dataset_param=dataset_param, args=args,
             calibs=sorted(calib_params.values(), key=lambda s: s.index),
-            accepts_var_kwargs=accepts_var_kwargs, returns=returns,
+            accepts_var_kwargs=accepts_var_kwargs, var_kwargs_name=var_kw,
+            var_kwargs_targets=targets, var_kwargs_args=target_args, returns=returns,
             source_file=src_file, source_line=src_line,
         )
 

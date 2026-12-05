@@ -19,7 +19,7 @@ from .parser import FileRecord
 
 __all__ = [
     "KeyInfo", "KEYWORDS", "KEY_INFO", "CATEGORIES", "PROCESSING", "PRESETS", "DEFAULT_PRESET",
-    "value_of", "fmt_value", "describe_value", "SummaryNode", "build_tree", "KeywordStat",
+    "value_of", "fmt_value", "GROUP_TOLERANCE", "ValueRange", "cluster_values", "describe_value", "SummaryNode", "build_tree", "KeywordStat",
     "keyword_stats", "varying_keywords", "time_span", "total_exptime", "summary_text",
     "parse_hierarchy",
 ]
@@ -139,9 +139,40 @@ def value_of(rec: FileRecord, key: str):
     return v
 
 
+#: keywords whose numeric values are grouped together when neighbours differ by less than this
+#: (``angle`` wraps at 360, so 359.8 and 0.3 are 0.5 apart)
+GROUP_TOLERANCE: dict[str, tuple[float, bool]] = {
+    "PA_APER": (1.0, True),
+}
+
+
+@dataclass(frozen=True)
+class ValueRange:
+    """A group of nearby values of one keyword (see :data:`GROUP_TOLERANCE`)."""
+    lo: float
+    hi: float
+    n_values: int                   #: distinct values inside
+    tolerance: float = 0.0
+    angle: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.lo:.6g} – {self.hi:.6g}"
+
+    @property
+    def wraps(self) -> bool:
+        return self.angle and self.lo > self.hi
+
+    def __contains__(self, v) -> bool:
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            return False
+        return (v >= self.lo or v <= self.hi) if self.wraps else self.lo <= v <= self.hi
+
+
 def fmt_value(v) -> str:
     if v is None:
         return "(absent)"
+    if isinstance(v, ValueRange):
+        return str(v)
     if isinstance(v, bool):
         return "True" if v else "False"
     if isinstance(v, float):
@@ -154,6 +185,8 @@ def _sort_key(v):
     """Values of one keyword in a sensible order; absent last."""
     if v is None:
         return (2, 0, "")
+    if isinstance(v, ValueRange):
+        return (0, float(v.lo if not v.wraps else v.lo - 360.0), "")
     if isinstance(v, (bool, int, float)):
         return (0, float(v), "")
     return (1, 0, str(v))
@@ -163,6 +196,9 @@ def describe_value(key: str, value) -> str:
     """A few words saying what a value means, or ''."""
     if value is None:
         return ""
+    if isinstance(value, ValueRange):
+        unit = "°" if value.angle else ""
+        return f"{value.n_values} values within {value.tolerance:g}{unit} of each other"
     s = str(value).strip()
     if key == "PSFREF":
         return {"0": "science target", "1": "PSF reference", "False": "science target", "True": "PSF reference"}.get(s, "")
@@ -331,6 +367,37 @@ def build_tree(records: list[FileRecord], hierarchy: list[str], fold_uniform: bo
     return root
 
 
+def cluster_values(values: Iterable[float], tolerance: float, angle: bool = False) -> list[list[float]]:
+    """Distinct ``values`` in groups where each one is less than ``tolerance`` from the next
+    (so a slow drift stays one group); with ``angle``, groups meeting across 360/0 are one."""
+    vals = sorted(set(values))
+    if not vals:
+        return []
+    groups = [[vals[0]]]
+    for v in vals[1:]:
+        if v - groups[-1][-1] < tolerance:
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    if angle and len(groups) > 1 and (groups[0][0] + 360.0) - groups[-1][-1] < tolerance:
+        groups[0] = groups.pop() + groups[0]
+    return groups
+
+
+def _tolerant_buckets(buckets: dict[Any, list[FileRecord]], key: str) -> dict[Any, list[FileRecord]]:
+    """Merge the numeric buckets of a :data:`GROUP_TOLERANCE` keyword into :class:`ValueRange` groups."""
+    tol, angle = GROUP_TOLERANCE[key]
+    nums = [v for v in buckets if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    out = {v: recs for v, recs in buckets.items() if v not in nums or isinstance(v, bool)}
+    for group in cluster_values(nums, tol, angle):
+        recs = [r for v in group for r in buckets[v]]
+        if len(group) == 1:
+            out[group[0]] = recs
+        else:
+            out[ValueRange(group[0], group[-1], len(group), tol, angle)] = recs
+    return out
+
+
 def _split(node: SummaryNode, records: list[FileRecord], levels: list[str], fold: bool, value_fn):
     while levels:
         key, levels = levels[0], levels[1:]
@@ -342,6 +409,8 @@ def _split(node: SummaryNode, records: list[FileRecord], levels: list[str], fold
             except TypeError:
                 v = str(v)
             buckets.setdefault(v, []).append(r)
+        if key in GROUP_TOLERANCE:
+            buckets = _tolerant_buckets(buckets, key)
         if fold and len(buckets) == 1:
             node.shared.append((key, next(iter(buckets))))
             continue

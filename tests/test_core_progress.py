@@ -46,3 +46,32 @@ def test_failed_run():
     assert p.finished is False
     assert p.failing_step().name == "convert_to_electrons"
     assert "Traceback" in p.traceback_text() and "ValueError" in p.traceback_text()
+
+
+def _chunk(k, n_frames, chunk_line=True):
+    return (f"Executing recipe: l1_to_l2a_basic\nnumber of frames:  {n_frames}\n"
+            + ("Processing frames in chunks of 200 frames\n" if chunk_line else "")
+            + "Walker step 1/2: prescan_biassub\nWalker step 2/2: save\n")
+
+
+CHUNKED_HEAD = "corgidrp_gui recipe: name=l1_to_l2a_basic steps=2 inputs=450 outputdir=/out\n"
+
+
+def test_chunked_run_counts_every_chunk():
+    p = ProgressParser()
+    p.feed_text(CHUNKED_HEAD + _chunk(1, 200))
+    assert p.n_chunks == 3 and p.chunked and p.chunk == 1 and p.total_step_runs == 6
+    assert p.fraction_done == 1 / 6                       # step 2 of chunk 1 still running
+    p.feed_text(_chunk(2, 200)[:-len("Walker step 2/2: save\n")])
+    assert p.chunk == 2 and p.current_step.chunk == 2 and p.fraction_done == 2 / 6
+    assert p.position_text() == "Chunk 2 of 3 · Step 1 of 2: prescan_biassub"
+    assert [s.index for s in p.chunk_steps()] == [1] and len(p.chunk_steps(1)) == 2
+    p.feed_text("Walker step 2/2: save\n" + _chunk(3, 50) + "corgidrp_gui finished: status=ok elapsed=9 outputs=450\n")
+    assert p.fraction_done == 1.0 and p.frames_read == 450 and p.n_chunks == 3
+    assert set(p.step_elapsed()) == {1, 2}
+
+
+def test_unchunked_run_is_one_chunk():
+    p = ProgressParser()
+    p.feed_text(OK_RUN)
+    assert p.n_chunks == 1 and not p.chunked and p.position_text() == "Step 3 of 6: detect_cosmic_rays"

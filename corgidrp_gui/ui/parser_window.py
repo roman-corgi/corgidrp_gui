@@ -667,8 +667,10 @@ class ParserWindow(ThemedWindow):
         if not self.outputdir:
             QtWidgets.QMessageBox.warning(self, "Output directory", "Set an output directory first.")
             return
+        # batches split from one group share an input set, so the Status Console can gather their outputs
         req = QueueRequest(chains=[c for a in ready for c in a.chains], outputdir=self.outputdir,
-                           cpgs_xml=self.cpgs_edit.text().strip() or None, source="parser")
+                           cpgs_xml=self.cpgs_edit.text().strip() or None, source="parser",
+                           input_sets=[repr(a.group.key) for a in ready for _c in a.chains])
         handled = False
         if self.queue_handler is not None:
             handled = bool(self.queue_handler(req))

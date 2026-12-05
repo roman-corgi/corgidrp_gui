@@ -190,6 +190,23 @@ def test_windows_construct_and_show(app, qt_messages, key):
     assert not _bad(qt_messages), _bad(qt_messages)
 
 
+@pytest.mark.parametrize("key", THEME_KEYS)
+def test_launcher_tiles_not_squeezed(app, key):
+    # the stylesheet's QPushButton min-height used to cap the tiles below their two labels,
+    # so a small window drew the title on top of the subtitle
+    from corgidrp_gui.ui.launcher import LauncherWindow
+    theming.theme_manager().set_theme(key, persist=False)
+    win = LauncherWindow()
+    win.show()
+    win.resize(win.width(), 100)          # as small as the layout allows
+    app.processEvents()
+    for tile in win.tiles.values():
+        for lab in (tile.title_label, tile.subtitle_label):
+            assert lab.height() >= lab.sizeHint().height(), (key, lab.text(), lab.height())
+    win.hide()
+    win.deleteLater()
+
+
 def test_launcher_live_switch_and_signals(app):
     from corgidrp_gui.ui.launcher import LOGO_SIZE, ROMAN_LOGO_SIZE, TOOLS, LauncherWindow
     theming.theme_manager().set_theme("roman", persist=False)
@@ -316,3 +333,37 @@ def test_view_in_corgicam_only_when_installed(app, monkeypatch):
     assert not win.view_in_corgicam(["/data/b.fits"])
     app.processEvents()
     assert len(started) == 1 and win.findChild(QtWidgets.QMessageBox, "corgicamInstall") is None
+
+
+def test_window_menu_lists_open_windows(app):
+    from corgidrp_gui.app import ToolWindows
+    from corgidrp_gui.ui.base import open_windows
+    from corgidrp_gui.ui.launcher import LauncherWindow
+    launcher = LauncherWindow()
+    launcher.tools = tools = ToolWindows(launcher)
+    launcher.show()
+    parser = tools.open_parser()
+    dataset = tools.open_dataset()
+    app.processEvents()
+    titles = [w.windowTitle().split(" — ")[0].strip() for w in (launcher, parser, dataset)]
+    for win in (launcher, parser, dataset):            # every window's menu lists every open window, in order
+        menu = win.add_window_menu()
+        assert [a.text() for a in win.menuBar().actions()][-2:] == ["&Window", "&Help"]
+        assert win.window_menu_titles() == titles
+        checked = [a.text() for a in win._window_group.actions() if a.isChecked()]
+        assert checked == [win.windowTitle().split(" — ")[0].strip()]
+        assert {"Minimize", "Bring All to Front"} <= {a.text() for a in menu.actions()}
+    shortcut = next(a for a in parser._window_group.actions() if a.text() == titles[2]).shortcut()
+    assert shortcut.toString() == "Ctrl+3"
+    # choosing an entry brings that window up
+    next(a for a in dataset._window_group.actions() if a.text() == titles[1]).trigger()
+    assert parser.isVisible()
+    # a closed tool window leaves every menu; reopening it puts it back
+    dataset.close()
+    app.processEvents()
+    assert launcher.window_menu_titles() == titles[:2] and dataset not in open_windows().windows()
+    tools.open_dataset()
+    app.processEvents()
+    assert parser.window_menu_titles() == titles
+    for w in (dataset, parser, launcher):
+        w.close()

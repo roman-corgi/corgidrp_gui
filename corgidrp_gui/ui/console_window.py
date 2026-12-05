@@ -94,6 +94,8 @@ class ConsoleWindow(ThemedWindow):
     """GPI Status Console + Queue Viewer equivalent for corgidrp."""
 
     open_in_builder = QtCore.Signal(object)
+    #: (paths, outputdir): finished outputs to start a new Builder recipe from
+    outputs_to_builder = QtCore.Signal(list, str)
     job_finished = QtCore.Signal(object)
 
     def __init__(self, parent=None, backend=None, queue: JobQueue | None = None, restore: bool = True):
@@ -103,6 +105,8 @@ class ConsoleWindow(ThemedWindow):
         self.settings = theming.theme_manager().settings()
         self.queue = queue or JobQueue()
         self.builder_handler = None
+        #: callable(paths, outputdir) starting a Builder recipe on finished outputs (set by the app)
+        self.inputs_handler = None
         self._procs: dict[str, QtCore.QProcess] = {}
         self._bufs: dict[str, dict[str, str]] = {}
         self._aborting: set[str] = set()
@@ -146,6 +150,7 @@ class ConsoleWindow(ThemedWindow):
         self._act(v, "Job log and traceback", self.show_details)
         self._act(v, "Open output folder", self.open_output_folder)
         self.view_item(self._act(v, "Open outputs in corgicam", self.view_outputs, "Ctrl+D"))
+        self.outputs_builder_act = self._act(v, "Open outputs in Recipe Builder", self.open_outputs_in_builder, "Ctrl+B")
         self._act(v, "Copy runner command", self.copy_command)
         self.add_theme_menu()
         self.add_help_menu()
@@ -253,6 +258,9 @@ class ConsoleWindow(ThemedWindow):
         self.view_btn.setToolTip("Open the files this recipe wrote in the corgicam viewer")
         self.view_btn.clicked.connect(self.view_outputs)
         crow.addWidget(self.view_item(self.view_btn))
+        self.outputs_builder_btn = QtWidgets.QPushButton("Open outputs in Builder")
+        self.outputs_builder_btn.clicked.connect(lambda _=False: self.open_outputs_in_builder())
+        crow.addWidget(self.outputs_builder_btn)
         crow.addStretch(1)
         cpanel.layout().addLayout(crow)
         cpanel.layout().addStretch(1)
@@ -371,6 +379,7 @@ class ConsoleWindow(ThemedWindow):
     def launch(self, job: RecipeJob):
         self.queue.prepare_launch(job)
         cmd = self.runner_command(job)
+        job.append_log(f"$ {shlex.join(cmd)}")
         proc = QtCore.QProcess(self)
         env = QtCore.QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUNBUFFERED", "1")
@@ -546,11 +555,12 @@ class ConsoleWindow(ThemedWindow):
         job = self._target_job()
         if not job:
             return
+        log = job.log or job.saved_log()      # after a restart only the file is left
         parts = [f"{job.name}  status: {job.status}  {job.message}", f"recipe: {job.recipe_path}",
-                 f"command: {shlex.join(self.runner_command(job))}", ""]
-        parts += job.log
+                 f"log file: {job.log_path}", f"command: {shlex.join(self.runner_command(job))}", ""]
+        parts += log
         tb = job.parser.traceback_text()
-        if tb and tb not in "\n".join(job.log):
+        if tb and tb not in "\n".join(log):
             parts += ["", tb]
         text_dialog(self, f"{job.name} — log", "\n".join(parts))
 
@@ -576,6 +586,42 @@ class ConsoleWindow(ThemedWindow):
             self.statusBar().showMessage("This recipe has not written any files yet", 5000)
             return False
         return self.view_files(corgicam_link.paths_or_folder(paths, job.outputdir))
+
+    def set_output_paths(self, job: RecipeJob | None = None) -> tuple[list[str], list[RecipeJob]]:
+        """The existing output files of ``job`` and of the other split parts of its input list, and those parts."""
+        job = job or self._target_job()
+        if job is None:
+            return [], []
+        paths, sibs = self.queue.set_outputs(job)
+        return [p for p in paths if self.backend.exists(p)], sibs
+
+    def _ask_partial(self, n_files: int, unfinished: list[RecipeJob], n_parts: int) -> bool:
+        names = "\n".join(f"• {j.name}: {j.status}" for j in unfinished[:12])
+        more = f"\n… and {len(unfinished) - 12} more" if len(unfinished) > 12 else ""
+        r = QtWidgets.QMessageBox.question(
+            self, "Not every part has finished",
+            f"{len(unfinished)} of the {n_parts} parts split from this input list have not finished:\n{names}{more}"
+            f"\n\nOpen the {n_files} file{'s' if n_files != 1 else ''} written so far in the Recipe Builder?")
+        return r == QtWidgets.QMessageBox.StandardButton.Yes
+
+    def open_outputs_in_builder(self) -> bool:
+        """Start a new Builder recipe whose inputs are the selected recipe's outputs. When its input list was
+        split into several recipes, the outputs of every part go in together."""
+        job = self._target_job()
+        paths, sibs = self.set_output_paths(job)
+        if not paths:
+            self.statusBar().showMessage("This recipe has not written any files yet", 5000)
+            return False
+        unfinished = [j for j in sibs if j.status != "done"]
+        if unfinished and not self._ask_partial(len(paths), unfinished, len(sibs)):
+            return False
+        if self.inputs_handler is not None:
+            self.inputs_handler(paths, job.outputdir)
+        self.outputs_to_builder.emit(paths, job.outputdir)
+        parts = f" from {len(sibs)} parts" if len(sibs) > 1 else ""
+        self.statusBar().showMessage(f"Opened {len(paths)} output file{'s' if len(paths) != 1 else ''}{parts} "
+                                     "in the Recipe Builder", 6000)
+        return True
 
     def copy_command(self):
         job = self._target_job()
@@ -636,7 +682,8 @@ class ConsoleWindow(ThemedWindow):
         if self.follow_cb.isChecked():
             if self._shown_job is None:
                 return
-            self.log.setPlainText("\n".join(self._shown_job.log))
+            job = self._shown_job
+            self.log.setPlainText("\n".join(job.log or ([] if job.active else job.saved_log())))
         else:
             self.log.setPlainText("\n".join(self._all_log))
         self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
@@ -667,20 +714,18 @@ class ConsoleWindow(ThemedWindow):
             self.strip.addWidget(lab)
         theming.decorate_tree(self.strip_host)
         p = job.parser
-        total = p.total_steps or len(job.recipe.steps)
-        done = len([s for s in p.steps if s.ended is not None])
-        if job.status == "done":
-            done = total
-        self.progress.setValue(int(100 * done / total) if total else 0)
+        # across every chunk when the recipe processes its inputs in chunks
+        frac = 1.0 if job.status == "done" else (p.fraction_done or 0.0)
+        self.progress.setValue(int(100 * frac))
         self._set_progress_state({"running": "running", "done": "done",
                                   "failed": "failed", "aborted": "failed"}.get(job.status, ""))
         if p.current_step and job.status == "running":
-            self.cur_step_label.setText(f"Step {p.current_step.index} of {p.current_step.total}: {p.current_step.name}  ({_fmt_elapsed(p.current_step.elapsed)})")
+            self.cur_step_label.setText(f"{p.position_text()}  ({_fmt_elapsed(p.current_step.elapsed)})")
         else:
             self.cur_step_label.setText(job.message or "")
         n = job.n_inputs
         first = os.path.basename(job.recipe.inputs[0]) if n else ""
-        self.kv_labels["inputs"].setFullText(f"{n} file{'s' if n != 1 else ''}" + (f" · {first} …" if n else "") + (f" · {p.n_frames} frames read" if p.n_frames else ""))
+        self.kv_labels["inputs"].setFullText(f"{n} file{'s' if n != 1 else ''}" + (f" · {first} …" if n else "") + (f" · {p.frames_read} frames read" + (f" in {p.chunk} of {p.n_chunks} chunks" if p.chunked else "") if p.frames_read else ""))
         cal = job.resolved_calibs()
         self.kv_labels["calibs"].setFullText(", ".join(f"{label}: {os.path.basename(path)}" for _s, label, path in cal) if cal else "all AUTOMATIC / none")
         self.kv_labels["output"].setFullText(job.outputdir + (f" · {len(job.outputs)} files written" if job.outputs else ""))
@@ -712,6 +757,18 @@ class ConsoleWindow(ThemedWindow):
         self.clear_btn.setEnabled(any(not j.active for j in self.queue.jobs))
         job = self._target_job()
         self.view_btn.setEnabled(bool(job and job.outputs))
+        sibs = self.queue.split_siblings(job) if job else []
+        has_out = any(j.outputs for j in sibs)
+        self.outputs_builder_btn.setEnabled(has_out)
+        self.outputs_builder_act.setEnabled(has_out)
+        if len(sibs) > 1:
+            self.outputs_builder_btn.setText(f"Open outputs of all {len(sibs)} parts in Builder")
+            self.outputs_builder_btn.setToolTip("Start a new Recipe Builder recipe whose inputs are the files every "
+                                                "split part of this input list wrote")
+        else:
+            self.outputs_builder_btn.setText("Open outputs in Builder")
+            self.outputs_builder_btn.setToolTip("Start a new Recipe Builder recipe whose inputs are the files this "
+                                                "recipe wrote")
 
     def _update_all(self):
         c = self.queue.counts()

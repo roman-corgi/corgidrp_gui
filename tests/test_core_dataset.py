@@ -117,3 +117,27 @@ def test_search_keywords_by_name_kind_description_and_value():
     assert [s.key for s in ds.search_keywords(stats, "209458")] == ["TARGET"]           # by value
     assert "SATSPOTS" in [s.key for s in ds.search_keywords(stats, "satellite spots")]  # by what a value means
     assert ds.search_keywords(stats, "  ") == stats and ds.search_keywords(stats, "nothing-like-this") == []
+
+
+def test_cluster_values_by_gap_and_across_360():
+    assert ds.cluster_values([10.0, 10.4, 10.9, 12.0, 30.0], 1.0) == [[10.0, 10.4, 10.9], [12.0], [30.0]]
+    assert ds.cluster_values([359.6, 0.2, 180.0], 1.0, angle=True) == [[359.6, 0.2], [180.0]]
+    assert ds.cluster_values([359.6, 0.2], 1.0, angle=False) == [[0.2], [359.6]]
+    assert ds.cluster_values([], 1.0) == []
+
+
+def test_pa_aper_within_a_degree_is_one_group():
+    recs = [_rec(i, "V1", 0, False, pa=pa) for i, pa in enumerate([14.0, 14.3, 14.8, 14.8, 27.0, 27.5, 359.9, 0.4, 90.0])]
+    root = ds.build_tree(recs, ["PA_APER"])
+    groups = [(c.value, c.n_files) for c in root.children]
+    assert groups == [(ds.ValueRange(359.9, 0.4, 2, 1.0, True), 2), (ds.ValueRange(14.0, 14.8, 3, 1.0, True), 4),
+                      (ds.ValueRange(27.0, 27.5, 2, 1.0, True), 2), (90.0, 1)]
+    g = root.children[1]
+    assert g.title == "PA_APER = 14 – 14.8 (3 values within 1° of each other)"
+    assert 14.3 in g.value and 20 not in g.value and 0.0 in root.children[0].value
+    # files whose PA_APER all lie within a degree fold into one shared value
+    one = ds.build_tree(recs[:4], ["PA_APER", "VISITID"])
+    assert one.children == [] and one.shared[0] == ("PA_APER", ds.ValueRange(14.0, 14.8, 3, 1.0, True))
+    # other keywords still group by exact value
+    ex = ds.build_tree([_rec(i, "V1", 0, False, gain=g) for i, g in enumerate([1000.0, 1000.5])], ["EMGAIN_C"])
+    assert [c.value for c in ex.children] == [1000.0, 1000.5]

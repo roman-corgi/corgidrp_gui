@@ -14,6 +14,9 @@ class QueueRequest:
     outputdir: str
     cpgs_xml: str | None = None
     source: str = "parser"
+    #: one label per chain; chains with the same label were split from one input file list (the
+    #: Builder's or the Parser's split rules), so their outputs belong together. None: every chain stands alone.
+    input_sets: list[str] | None = None
     created: str = field(default_factory=lambda: _dt.datetime.now().isoformat(timespec="seconds"))
 
     @property

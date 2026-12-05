@@ -357,18 +357,54 @@ class ArgTableModel(QtCore.QAbstractTableModel):
         self.step: RecipeStep | None = None
         self.info: StepInfo | None = None
         self.rows: list = []           # ArgSpec list plus pseudo-specs for unknown keywords
+        self.extra_names: set[str] = set()   # rows that are not named arguments (**kwargs or unknown)
 
     def set_step(self, step: RecipeStep | None, info: StepInfo | None):
         self.beginResetModel()
         self.step, self.info = step, info
         self.rows = list(info.args) if info else []
+        self.extra_names = set()
         if step and step.keywords:
             known = {a.name for a in self.rows}
-            from ..core.steps import ArgSpec
             for k in step.keywords:
                 if k not in known:
-                    self.rows.append(ArgSpec(k, MISSING, "", "(not an argument of this step)" if info and not info.accepts_var_kwargs else "(passed through **kwargs)"))
+                    self.rows.append(self.extra_spec(k))
+                    self.extra_names.add(k)
         self.endResetModel()
+
+    def extra_spec(self, name: str):
+        """A row for keyword ``name`` that is not a named argument: passed through ``**kwargs`` when the step
+        takes them (type, description and the receiving function's default from the catalog), else flagged."""
+        from ..core.steps import ArgSpec
+        info = self.info
+        if info is not None and not info.accepts_var_kwargs:
+            return ArgSpec(name, MISSING, "", "(not an argument of this step; corgidrp will reject it)")
+        if info is None:
+            return ArgSpec(name, MISSING, "", "(passed through **kwargs)")
+        hint = next((a for a in info.extra_keyword_suggestions() if a.name == name), None)
+        via = f"**{info.var_kwargs_name or 'kwargs'}"
+        if info.var_kwargs_targets:
+            via += " → " + info.var_kwargs_targets[0].rsplit(".", 1)[-1]
+        desc = f"(passed through {via}"
+        if hint is not None and hint.default is not MISSING:
+            desc += f"; its default: {format_value(hint.default)}"
+        desc += ")"
+        if hint is not None and hint.description and not hint.description.startswith("mentioned in"):
+            desc += " " + hint.description
+        return ArgSpec(name, MISSING, hint.type_str if hint else "", desc)
+
+    def is_extra(self, spec) -> bool:
+        return spec.name in self.extra_names
+
+    def add_keyword(self, name: str, text: str) -> int:
+        """Set keyword ``name`` (not necessarily a named argument) from ``text``; returns its row."""
+        if self.step is None:
+            return -1
+        spec = next((r for r in self.rows if r.name == name), None) or self.extra_spec(name)
+        self.step.set_keyword(name, parse_value(text, spec.type_str))
+        self.set_step(self.step, self.info)
+        self.value_changed.emit(name)
+        return next(i for i, r in enumerate(self.rows) if r.name == name)
 
     def current_value(self, spec):
         if self.step and self.step.keywords and spec.name in self.step.keywords:
@@ -446,6 +482,9 @@ class ArgTableModel(QtCore.QAbstractTableModel):
             return False
         spec = self.rows[index.row()]
         text = str(value)
+        if text.strip() == "" and self.is_extra(spec):
+            self.reset_row(index.row())               # empty removes an extra keyword
+            return True
         if text.strip() == "" and spec.default is not MISSING:
             self.step.unset_keyword(spec.name)        # empty = back to default
         else:
@@ -459,7 +498,7 @@ class ArgTableModel(QtCore.QAbstractTableModel):
             return
         spec = self.rows[row]
         self.step.unset_keyword(spec.name)
-        if spec.default is MISSING and spec.name not in {a.name for a in (self.info.args if self.info else [])}:
+        if self.is_extra(spec):
             self.set_step(self.step, self.info)       # unknown keyword removed entirely
         else:
             self.dataChanged.emit(self.index(row, 0), self.index(row, self.columnCount() - 1))
